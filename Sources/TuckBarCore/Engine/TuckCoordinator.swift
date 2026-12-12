@@ -13,17 +13,32 @@ public final class TuckCoordinator: ObservableObject {
 
     @Published public var settings: TuckBarSettings
     @Published public private(set) var isCollapsed: Bool = false
+    @Published public private(set) var hasFullDiskAccess: Bool = false
+    @Published public private(set) var hasAccessibilityAccess: Bool = false
+    @Published public private(set) var activeHiddenBundleIDs: Set<String> = []
+
+    public let usesNativeHidingEngine: Bool
 
     private let settingsStore: SettingsStore
+    private let bridge: MenuBarVisibilityBridge
     private let isDemoMode: Bool
     private var statusBarController: StatusBarController?
     private var autoCollapseWorkItem: DispatchWorkItem?
+    private var collapseTask: Task<Void, Never>?
+    private var signalSources: [DispatchSourceSignal] = []
     private var isStarted = false
     private var isMenuOrPopoverActive = false
     private var lastToggleTimestamp: TimeInterval = 0
 
-    public init(settingsStore: SettingsStore = SettingsStore(), isDemoMode: Bool = false) {
+    public init(
+        settingsStore: SettingsStore = SettingsStore(),
+        bridge: MenuBarVisibilityBridge = MenuBarVisibilityBridge(),
+        usesNativeHidingEngine: Bool = MenuBarVisibilityBridge.isNativeHidingPlatform,
+        isDemoMode: Bool = false
+    ) {
         self.settingsStore = settingsStore
+        self.bridge = bridge
+        self.usesNativeHidingEngine = usesNativeHidingEngine
         self.isDemoMode = isDemoMode
 
         let loaded = settingsStore.load()
@@ -38,19 +53,36 @@ public final class TuckCoordinator: ObservableObject {
         isStarted = true
 
         syncLaunchAtLoginStateFromSystem()
+        refreshPermissions()
+        installTerminationSignals()
 
         let controller = StatusBarController(coordinator: self)
         controller.install()
         self.statusBarController = controller
 
-        if !settings.hasCompletedOnboarding {
+        if usesNativeHidingEngine {
+            let orphaned = bridge.journal.load()
+            if !orphaned.isEmpty {
+                if settings.collapseAtLaunch && hasFullDiskAccess {
+                    activeHiddenBundleIDs = orphaned
+                    isCollapsed = true
+                    controller.applyState()
+                    return
+                } else {
+                    bridge.restoreAllManaged()
+                    activeHiddenBundleIDs = []
+                }
+            }
+        }
+
+        if !settings.hasCompletedOnboarding || (usesNativeHidingEngine && !hasFullDiskAccess) {
             isCollapsed = false
             controller.applyState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.statusBarController?.showGuidePopover()
             }
         } else if settings.collapseAtLaunch {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
                 self?.collapse()
             }
         } else {
@@ -61,14 +93,90 @@ public final class TuckCoordinator: ObservableObject {
 
     public func shutdown() {
         cancelAutoCollapse()
+        collapseTask?.cancel()
+        collapseTask = nil
+        if usesNativeHidingEngine && !isDemoMode {
+            bridge.restoreAllManaged()
+            activeHiddenBundleIDs = []
+        }
+        for source in signalSources {
+            source.cancel()
+        }
+        signalSources.removeAll()
         statusBarController?.uninstall()
         statusBarController = nil
         isStarted = false
     }
 
+    public func refreshPermissions() {
+        guard !isDemoMode else { return }
+        if usesNativeHidingEngine {
+            hasFullDiskAccess = bridge.hasFullDiskAccess()
+            hasAccessibilityAccess = bridge.hasAccessibilityAccess()
+        } else {
+            hasFullDiskAccess = true
+            hasAccessibilityAccess = true
+        }
+    }
+
+    public func openFullDiskAccessSettings() {
+        bridge.openFullDiskAccessSettings()
+    }
+
+    public func requestOrOpenAccessibilitySettings() {
+        if !bridge.hasAccessibilityAccess() {
+            bridge.requestAccessibilityAccess()
+        }
+        bridge.openAccessibilitySettings()
+    }
+
+    public func relaunchApplication() {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return }
+        if usesNativeHidingEngine && !isDemoMode {
+            bridge.restoreAllManaged()
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    public func trackedThirdPartyApps() -> [TrackedAppSummary] {
+        guard usesNativeHidingEngine, !isDemoMode else { return [] }
+        return bridge.listTrackedThirdPartyApps(excluding: Bundle.main.bundleIdentifier)
+    }
+
+    public func toggleAppVisibilitySelection(_ bundleID: String) {
+        let currentlyTucked = isAppMarkedForTuck(bundleID)
+        updateSettings { s in
+            if currentlyTucked {
+                s.pinnedHiddenBundleIDs.removeAll { $0 == bundleID }
+                if !s.excludedBundleIDs.contains(bundleID) {
+                    s.excludedBundleIDs.append(bundleID)
+                }
+            } else {
+                s.excludedBundleIDs.removeAll { $0 == bundleID }
+                if !s.pinnedHiddenBundleIDs.contains(bundleID) {
+                    s.pinnedHiddenBundleIDs.append(bundleID)
+                }
+            }
+        }
+        if isCollapsed && usesNativeHidingEngine {
+            collapse()
+        }
+    }
+
+    public func isAppMarkedForTuck(_ bundleID: String) -> Bool {
+        activeHiddenBundleIDs.contains(bundleID) || settings.pinnedHiddenBundleIDs.contains(bundleID)
+    }
+
     public func toggle() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastToggleTimestamp >= 0.30 else {
+        guard now - lastToggleTimestamp >= 0.25 else {
             Self.logger.debug("Ignored rapid duplicate toggle")
             return
         }
@@ -82,6 +190,12 @@ public final class TuckCoordinator: ObservableObject {
 
     public func expand() {
         Self.logger.info("Expanding menu bar (autoCollapse=\(self.settings.autoCollapseSeconds, privacy: .public)s)")
+        collapseTask?.cancel()
+        collapseTask = nil
+        if usesNativeHidingEngine && !isDemoMode {
+            bridge.restoreAllManaged()
+            activeHiddenBundleIDs = []
+        }
         isCollapsed = false
         statusBarController?.applyState()
         scheduleAutoCollapseIfNeeded()
@@ -90,8 +204,83 @@ public final class TuckCoordinator: ObservableObject {
     public func collapse() {
         Self.logger.info("Collapsing menu bar")
         cancelAutoCollapse()
-        isCollapsed = true
-        statusBarController?.applyState()
+        collapseTask?.cancel()
+
+        if !usesNativeHidingEngine {
+            isCollapsed = true
+            statusBarController?.applyState()
+            return
+        }
+
+        guard !isDemoMode else {
+            isCollapsed = true
+            return
+        }
+
+        refreshPermissions()
+        guard hasFullDiskAccess else {
+            isCollapsed = false
+            statusBarController?.applyState()
+            statusBarController?.showGuidePopover()
+            return
+        }
+
+        let boundary = statusBarController?.toggleBoundaryMetrics()
+        let pinned = settings.pinnedHiddenBundleIDs
+        let excluded = Set(settings.excludedBundleIDs)
+        let previouslyHidden = isCollapsed ? activeHiddenBundleIDs : []
+        let selfBundleID = Bundle.main.bundleIdentifier
+
+        collapseTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var desired: [(bundleID: String, parentBundleIDs: [String])] = []
+
+            if self.hasAccessibilityAccess, let boundary {
+                let leftApps = await self.bridge.scanAppsLeftOf(
+                    boundaryX: boundary.minX,
+                    menuBarMaxY: boundary.menuBarMaxY
+                )
+                for app in leftApps where !excluded.contains(app.bundleID) {
+                    desired.append((app.bundleID, app.parentBundleIDs))
+                }
+            }
+
+            for bundleID in previouslyHidden where !excluded.contains(bundleID) {
+                desired.append((bundleID, []))
+            }
+
+            for bundleID in pinned where !excluded.contains(bundleID) {
+                desired.append((bundleID, []))
+            }
+
+            guard !Task.isCancelled else { return }
+
+            if desired.isEmpty && !self.hasAccessibilityAccess {
+                self.isCollapsed = false
+                self.statusBarController?.applyState()
+                self.statusBarController?.showGuidePopover()
+                return
+            }
+
+            do {
+                let hidden = try self.bridge.applyConcealment(
+                    desiredApps: desired,
+                    excludedBundleIDs: excluded,
+                    selfBundleID: selfBundleID
+                )
+                self.activeHiddenBundleIDs = hidden
+                self.isCollapsed = !hidden.isEmpty
+                self.statusBarController?.applyState()
+            } catch {
+                Self.logger.error("Collapse failed: \(String(describing: error), privacy: .public)")
+                self.refreshPermissions()
+                self.isCollapsed = false
+                self.statusBarController?.applyState()
+                if !self.hasFullDiskAccess {
+                    self.statusBarController?.showGuidePopover()
+                }
+            }
+        }
     }
 
     public func completeOnboardingAndTuck() {
@@ -110,17 +299,19 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func showGuide() {
-        if isCollapsed {
-            expand()
-        }
+        refreshPermissions()
         statusBarController?.showGuidePopover()
     }
 
     public func resetIconLayout() {
         cancelAutoCollapse()
+        collapseTask?.cancel()
+        if usesNativeHidingEngine && !isDemoMode {
+            bridge.restoreAllManaged()
+            activeHiddenBundleIDs = []
+        }
         isCollapsed = false
         statusBarController?.resetLayout()
-        scheduleAutoCollapseIfNeeded()
     }
 
     public func updateSettings(_ mutate: (inout TuckBarSettings) -> Void) {
@@ -184,6 +375,20 @@ public final class TuckCoordinator: ObservableObject {
         autoCollapseWorkItem = nil
     }
 
+    // MARK: - Clean Signal Handling (Restore Icons on SIGTERM/SIGINT)
+
+    private func installTerminationSignals() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                NSApp.terminate(nil)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
     // MARK: - Launch at Login
 
     private func syncLaunchAtLoginStateFromSystem() {
@@ -216,7 +421,15 @@ public final class TuckCoordinator: ObservableObject {
         let suiteName = "com.infinition.TuckBar.demo.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         let store = SettingsStore(defaults: defaults, storageKey: "demo")
-        let coord = TuckCoordinator(settingsStore: store, isDemoMode: true)
+        let journal = HiddenAppsJournal(defaults: defaults, storageKey: "demoJournal")
+        let coord = TuckCoordinator(
+            settingsStore: store,
+            bridge: MenuBarVisibilityBridge(journal: journal),
+            usesNativeHidingEngine: true,
+            isDemoMode: true
+        )
+        coord.hasFullDiskAccess = true
+        coord.hasAccessibilityAccess = true
         coord.settings = TuckBarSettings(
             autoCollapseSeconds: 10,
             collapseAtLaunch: true,

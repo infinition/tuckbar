@@ -16,6 +16,7 @@ let package = Package(
             path: "Sources/TuckBarCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("ServiceManagement")
             ]

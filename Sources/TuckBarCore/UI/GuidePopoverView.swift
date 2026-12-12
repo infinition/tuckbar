@@ -34,11 +34,11 @@ public struct GuidePopoverView: View {
                     Text(l10n.t("guide.subtitle"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
             }
 
-            // Mini visual diagram of infinity toggle
             menuBarDiagram
 
             VStack(alignment: .leading, spacing: 6) {
@@ -49,6 +49,10 @@ public struct GuidePopoverView: View {
             .font(.system(size: 11.5))
             .foregroundStyle(.primary.opacity(0.9))
             .fixedSize(horizontal: false, vertical: true)
+
+            if coordinator.usesNativeHidingEngine {
+                permissionsCard
+            }
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
@@ -108,12 +112,96 @@ public struct GuidePopoverView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(red: 0.20, green: 0.68, blue: 0.86))
+                .disabled(coordinator.usesNativeHidingEngine && !coordinator.hasFullDiskAccess)
                 .frame(maxWidth: .infinity)
             }
         }
         .padding(14)
-        .frame(width: 356)
+        .frame(width: 372)
         .background(.ultraThinMaterial)
+        .task {
+            while !Task.isCancelled {
+                coordinator.refreshPermissions()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private var permissionsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(l10n.t("permissions.header"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            permissionRow(
+                title: l10n.t("permissions.fda.title"),
+                detail: l10n.t("permissions.fda.detail"),
+                granted: coordinator.hasFullDiskAccess,
+                actionTitle: l10n.t("permissions.open_settings"),
+                action: { coordinator.openFullDiskAccessSettings() }
+            )
+
+            permissionRow(
+                title: l10n.t("permissions.ax.title"),
+                detail: l10n.t("permissions.ax.detail"),
+                granted: coordinator.hasAccessibilityAccess,
+                actionTitle: l10n.t("permissions.open_settings"),
+                action: { coordinator.requestOrOpenAccessibilitySettings() }
+            )
+
+            if !coordinator.hasFullDiskAccess {
+                HStack(spacing: 6) {
+                    Text(l10n.t("permissions.fda.relaunch_hint"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button(l10n.t("permissions.relaunch")) {
+                        coordinator.relaunchApplication()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+    }
+
+    private func permissionRow(
+        title: String,
+        detail: String,
+        granted: Bool,
+        actionTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(granted ? Color.green : Color.orange)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 6)
+
+            if granted {
+                Text(l10n.t("permissions.granted"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.green)
+            } else {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+        }
     }
 
     private var menuBarDiagram: some View {

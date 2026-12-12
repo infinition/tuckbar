@@ -51,10 +51,10 @@ final class TuckBarAppDelegate: NSObject, NSApplicationDelegate {
 
         capture(
             view: GuidePopoverView(coordinator: coord, onDoneTuck: {}, onClose: {})
-                .frame(width: 356, height: 374)
+                .frame(width: 372, height: 500)
                 .background(Color(red: 0.11, green: 0.12, blue: 0.15))
                 .environment(\.colorScheme, .dark),
-            size: NSSize(width: 356, height: 374),
+            size: NSSize(width: 372, height: 500),
             to: outDir.appendingPathComponent("guide_popover.png")
         )
     }
