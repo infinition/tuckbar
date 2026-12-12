@@ -119,6 +119,14 @@ public final class TuckCoordinator: ObservableObject {
         }
     }
 
+    public func requestContainerAccess() {
+        let granted = bridge.requestContainerWriteAccess()
+        hasFullDiskAccess = granted
+        if !granted {
+            bridge.openFullDiskAccessSettings()
+        }
+    }
+
     public func openFullDiskAccessSettings() {
         bridge.openFullDiskAccessSettings()
     }
@@ -268,17 +276,16 @@ public final class TuckCoordinator: ObservableObject {
                     excludedBundleIDs: excluded,
                     selfBundleID: selfBundleID
                 )
+                Self.logger.notice("Collapsed \(hidden.count, privacy: .public) apps: \(hidden.sorted().joined(separator: ", "), privacy: .public)")
                 self.activeHiddenBundleIDs = hidden
                 self.isCollapsed = !hidden.isEmpty
                 self.statusBarController?.applyState()
             } catch {
                 Self.logger.error("Collapse failed: \(String(describing: error), privacy: .public)")
-                self.refreshPermissions()
+                self.hasFullDiskAccess = self.bridge.hasFullDiskAccess()
                 self.isCollapsed = false
                 self.statusBarController?.applyState()
-                if !self.hasFullDiskAccess {
-                    self.statusBarController?.showGuidePopover()
-                }
+                self.statusBarController?.showGuidePopover()
             }
         }
     }

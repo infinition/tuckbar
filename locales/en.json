@@ -38,6 +38,7 @@
   "permissions.fda.relaunch_hint": "After enabling Full Disk Access, relaunch TuckBar to apply it.",
   "permissions.ax.title": "Accessibility (Recommended)",
   "permissions.ax.detail": "Automatically detects every icon positioned to the left of TuckBar.",
+  "permissions.allow": "Allow",
   "permissions.open_settings": "Open Settings",
   "permissions.granted": "Granted",
   "permissions.relaunch": "Relaunch",

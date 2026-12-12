@@ -38,6 +38,7 @@
   "permissions.fda.relaunch_hint": "Après avoir activé l'accès au disque, relancez TuckBar pour l'appliquer.",
   "permissions.ax.title": "Accessibilité (Recommandé)",
   "permissions.ax.detail": "Détecte automatiquement toutes les icônes placées à gauche de TuckBar.",
+  "permissions.allow": "Autoriser",
   "permissions.open_settings": "Ouvrir Réglages",
   "permissions.granted": "Activé",
   "permissions.relaunch": "Relancer",

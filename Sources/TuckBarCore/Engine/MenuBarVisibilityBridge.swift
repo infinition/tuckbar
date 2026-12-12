@@ -79,6 +79,10 @@ public final class MenuBarVisibilityBridge {
         (NSHomeDirectory() + "/Library/Group Containers/group.com.apple.controlcenter") as CFString
     }
 
+    private static var controlCenterPlistPath: String {
+        NSHomeDirectory() + "/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist"
+    }
+
     public static var isNativeHidingPlatform: Bool {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
     }
@@ -91,13 +95,35 @@ public final class MenuBarVisibilityBridge {
 
     // MARK: - Permissions
 
+    /// Verifies actual write access to Control Center's preference container.
+    /// Reading via cfprefsd alone can succeed without write access, while writing requires
+    /// opening the container plist so CoreFoundation can issue a file-write-data sandbox extension.
     public func hasFullDiskAccess() -> Bool {
-        do {
-            _ = try readRawTrackedArray()
+        let fd = Darwin.open(Self.controlCenterPlistPath, O_RDWR)
+        if fd >= 0 {
+            Darwin.close(fd)
             return true
-        } catch {
-            return false
         }
+        return false
+    }
+
+    /// Triggers macOS's native "access data from other apps" prompt by opening the container plist.
+    /// Returns true immediately if the user grants access.
+    @discardableResult
+    public func requestContainerWriteAccess() -> Bool {
+        let fd = Darwin.open(Self.controlCenterPlistPath, O_RDWR)
+        if fd >= 0 {
+            Darwin.close(fd)
+            return true
+        }
+        // Fallback read attempt in case the plist needs read-first prompt triggering
+        _ = try? Data(contentsOf: URL(fileURLWithPath: Self.controlCenterPlistPath))
+        let retryFd = Darwin.open(Self.controlCenterPlistPath, O_RDWR)
+        if retryFd >= 0 {
+            Darwin.close(retryFd)
+            return true
+        }
+        return false
     }
 
     public func hasAccessibilityAccess() -> Bool {
@@ -187,7 +213,13 @@ public final class MenuBarVisibilityBridge {
                 to: rawArray
             )
             if !applied.hiddenNow.isEmpty || !applied.restoredNow.isEmpty {
-                try writeRawTrackedArray(applied.updated)
+                do {
+                    try writeRawTrackedArray(applied.updated)
+                } catch {
+                    // Roll back journal if cfprefsd rejected the write.
+                    journal.save(managed)
+                    throw error
+                }
                 Self.logger.notice("Native visibility updated: hidden=\(applied.hiddenNow.count, privacy: .public), restored=\(applied.restoredNow.count, privacy: .public)")
             }
             let finalStates = TrackedAppsCodec.allowedStates(in: applied.updated)

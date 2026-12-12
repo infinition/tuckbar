@@ -119,11 +119,11 @@ public struct GuidePopoverView: View {
         .padding(14)
         .frame(width: 372)
         .background(.ultraThinMaterial)
-        .task {
-            while !Task.isCancelled {
-                coordinator.refreshPermissions()
-                try? await Task.sleep(for: .seconds(1))
-            }
+        .onAppear {
+            coordinator.refreshPermissions()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            coordinator.refreshPermissions()
         }
     }
 
@@ -137,8 +137,8 @@ public struct GuidePopoverView: View {
                 title: l10n.t("permissions.fda.title"),
                 detail: l10n.t("permissions.fda.detail"),
                 granted: coordinator.hasFullDiskAccess,
-                actionTitle: l10n.t("permissions.open_settings"),
-                action: { coordinator.openFullDiskAccessSettings() }
+                actionTitle: l10n.t("permissions.allow"),
+                action: { coordinator.requestContainerAccess() }
             )
 
             permissionRow(
@@ -156,6 +156,11 @@ public struct GuidePopoverView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
+                    Button(l10n.t("permissions.open_settings")) {
+                        coordinator.openFullDiskAccessSettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                     Button(l10n.t("permissions.relaunch")) {
                         coordinator.relaunchApplication()
                     }
