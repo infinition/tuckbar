@@ -45,43 +45,6 @@ final class TuckBarCoreTests: XCTestCase {
         XCTAssertEqual(len, 1706)
     }
 
-    func testAdjustedCollapsedLengthCompensatesDrift() {
-        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
-        let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)
-
-        // Small jitter inside tolerance -> nil (no layout churn)
-        XCTAssertNil(
-            TuckLayoutPolicy.adjustedCollapsedLength(
-                currentLength: 300,
-                currentMinX: 1012,
-                screenFrame: screen,
-                auxiliaryTopRightArea: auxTopRight
-            )
-        )
-
-        // Adjacent icon shrank so minX drifted +20 pt right -> widen by 20 pt back to notch edge
-        XCTAssertEqual(
-            TuckLayoutPolicy.adjustedCollapsedLength(
-                currentLength: 300,
-                currentMinX: 1030,
-                screenFrame: screen,
-                auxiliaryTopRightArea: auxTopRight
-            ),
-            320
-        )
-
-        // Adjacent icon grew so minX drifted -18 pt into notch -> narrow by 18 pt
-        XCTAssertEqual(
-            TuckLayoutPolicy.adjustedCollapsedLength(
-                currentLength: 300,
-                currentMinX: 992,
-                screenFrame: screen,
-                auxiliaryTopRightArea: auxTopRight
-            ),
-            282
-        )
-    }
-
     func testSettingsStoreRoundTripAndClamping() {
         let suiteName = "com.infinition.TuckBar.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

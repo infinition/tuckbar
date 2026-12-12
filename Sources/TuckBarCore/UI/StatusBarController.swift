@@ -12,9 +12,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     private var toggleItem: NSStatusItem?
     private var glyphView: TuckGlyphView?
     private var guidePopover: NSPopover?
-    private var windowObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
-    private var lastLengthAdjustmentTime: TimeInterval = 0
 
     public init(coordinator: TuckCoordinator) {
         self.coordinator = coordinator
@@ -53,7 +51,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         self.glyphView = view
 
         installScreenObserver()
-        attachWindowObserverIfPossible()
         applyState()
     }
 
@@ -77,7 +74,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
     public func applyState() {
         guard let item = toggleItem, let view = glyphView else { return }
-        attachWindowObserverIfPossible()
 
         let l10n = L10n.shared
         let state = coordinator.state
@@ -86,18 +82,21 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         view.update(style: settings.iconStyle, state: state)
 
-        lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
         if collapsed {
             if let win = item.button?.window, let screen = win.screen ?? NSScreen.main, win.frame.maxX > 0 {
-                let target = TuckLayoutPolicy.collapsedLength(
-                    itemMaxX: win.frame.maxX,
-                    screenFrame: screen.frame,
-                    auxiliaryTopRightArea: screen.auxiliaryTopRightArea
-                )
-                item.length = target
-                Self.logger.notice(
-                    "applyState collapsed: len=\(Int(target), privacy: .public) win=(\(Int(win.frame.minX), privacy: .public)..\(Int(win.frame.maxX), privacy: .public)) notchRight=\(Int(screen.auxiliaryTopRightArea?.minX ?? -1), privacy: .public)"
-                )
+                // Only compute from the compact (24 pt) anchor frame; if already collapsed, keep current length
+                // so settings edits (like changing icon style) never shrink or corrupt the spacer.
+                if item.length <= TuckLayoutPolicy.expandedToggleLength + 2 {
+                    let target = TuckLayoutPolicy.collapsedLength(
+                        itemMaxX: win.frame.maxX,
+                        screenFrame: screen.frame,
+                        auxiliaryTopRightArea: screen.auxiliaryTopRightArea
+                    )
+                    item.length = target
+                    Self.logger.notice(
+                        "applyState collapsed: len=\(Int(target), privacy: .public) anchorMaxX=\(Int(win.frame.maxX), privacy: .public) notchRight=\(Int(screen.auxiliaryTopRightArea?.minX ?? -1), privacy: .public)"
+                    )
+                }
             } else {
                 item.length = TuckLayoutPolicy.expandedToggleLength
                 Self.logger.notice("applyState collapsed deferred (window frame not ready yet)")
@@ -113,7 +112,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
                 "applyState \(state.rawValue, privacy: .public): len=\(Int(TuckLayoutPolicy.expandedToggleLength), privacy: .public) winMaxX=\(winMaxX, privacy: .public)"
             )
         }
-        lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
 
         if let button = item.button {
             view.frame = button.bounds
@@ -188,23 +186,19 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
         guard let event = NSApp.currentEvent else {
+            Self.logger.notice("Click without currentEvent -> toggle")
             DispatchQueue.main.async { [weak self] in
                 self?.coordinator.toggle()
             }
             return
         }
 
-        // Ignore clicks on the transparent leftward spacer area when collapsed.
-        if coordinator.state.isCollapsed {
-            let local = sender.convert(event.locationInWindow, from: nil)
-            let hitZone = min(TuckLayoutPolicy.iconHitZoneWidth + 10, sender.bounds.width)
-            if local.x < sender.bounds.maxX - hitZone {
-                return
-            }
-        }
-
         let isRightClick = event.type == .rightMouseUp
             || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+
+        Self.logger.notice(
+            "Click received: right=\(isRightClick, privacy: .public) state=\(self.coordinator.state.rawValue, privacy: .public)"
+        )
 
         if isRightClick {
             closeGuidePopover()
@@ -216,7 +210,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         }
     }
 
-    // MARK: - Dynamic Geometry Sync (Notch / Screen / Adjacent Icon Changes)
+    // MARK: - Screen Change Re-Collapse
 
     private func installScreenObserver() {
         if let obs = screenObserver {
@@ -228,58 +222,24 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.reconcileCollapsedWidthIfNeeded()
-            }
-        }
-    }
-
-    private func attachWindowObserverIfPossible() {
-        guard windowObserver == nil, let win = toggleItem?.button?.window else { return }
-        windowObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didMoveNotification,
-            object: win,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.reconcileCollapsedWidthIfNeeded()
+                self?.recalculateAfterScreenChange()
             }
         }
     }
 
     private func removeObservers() {
-        if let obs = windowObserver {
-            NotificationCenter.default.removeObserver(obs)
-            windowObserver = nil
-        }
         if let obs = screenObserver {
             NotificationCenter.default.removeObserver(obs)
             screenObserver = nil
         }
     }
 
-    private func reconcileCollapsedWidthIfNeeded() {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastLengthAdjustmentTime >= 0.35,
-              coordinator.isCollapsed,
-              let item = toggleItem,
-              let win = item.button?.window,
-              let screen = win.screen ?? NSScreen.main else {
-            return
-        }
-
-        if let nextLength = TuckLayoutPolicy.adjustedCollapsedLength(
-            currentLength: item.length,
-            currentMinX: win.frame.minX,
-            screenFrame: screen.frame,
-            auxiliaryTopRightArea: screen.auxiliaryTopRightArea
-        ) {
-            lastLengthAdjustmentTime = now
-            item.length = nextLength
-            if let button = item.button {
-                glyphView?.frame = button.bounds
-            }
-            lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
-            Self.logger.notice("Reconciled collapsed length -> \(Int(nextLength), privacy: .public)")
+    private func recalculateAfterScreenChange() {
+        guard coordinator.isCollapsed, let item = toggleItem else { return }
+        item.length = TuckLayoutPolicy.expandedToggleLength
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.coordinator.isCollapsed else { return }
+            self.applyState()
         }
     }
 
