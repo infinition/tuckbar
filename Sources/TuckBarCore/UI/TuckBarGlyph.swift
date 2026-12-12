@@ -8,8 +8,10 @@ public enum TuckBarGlyph {
 
         switch style {
         case .infinity:
-            let weight: NSFont.Weight = isPinned ? .heavy : (isCollapsed ? .regular : .medium)
-            let size: CGFloat = isPinned ? 14.0 : 13.5
+            // Keep collapsed and temporary-expanded strictly thin (.regular);
+            // reserve unmistakable bold (.black) exclusively for pinned-open state.
+            let weight: NSFont.Weight = isPinned ? .black : .regular
+            let size: CGFloat = isPinned ? 14.5 : 13.5
             let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
             if let img = NSImage(systemSymbolName: "infinity", accessibilityDescription: "TuckBar")?
                 .withSymbolConfiguration(cfg) {
@@ -20,7 +22,7 @@ public enum TuckBarGlyph {
 
         case .chevron:
             let symbol = isCollapsed ? "chevron.left" : "chevron.right"
-            let weight: NSFont.Weight = isPinned ? .heavy : .medium
+            let weight: NSFont.Weight = isPinned ? .black : .regular
             let cfg = NSImage.SymbolConfiguration(pointSize: 12.0, weight: weight)
             if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "TuckBar")?
                 .withSymbolConfiguration(cfg) {

@@ -194,6 +194,7 @@ public final class TuckCoordinator: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self, self.state == .expandedTemporary, !self.isMenuOrPopoverActive else { return }
+                Self.logger.info("Auto-collapse timer fired after \(delay, privacy: .public)s")
                 self.collapse()
             }
         }

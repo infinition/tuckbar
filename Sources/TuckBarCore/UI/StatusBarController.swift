@@ -495,11 +495,18 @@ private final class TuckToggleView: NSView {
         let img = TuckBarGlyph.toggleImage(style: iconStyle, state: state)
         let slot = iconSlotRect
 
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
         if isPressingIcon || state.isPinned {
-            let pillRect = slot.insetBy(dx: 1, dy: 3)
-            let alpha: CGFloat = isPressingIcon ? 0.22 : 0.14
-            NSColor.labelColor.withAlphaComponent(alpha).setFill()
-            NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
+            let pillRect = slot.insetBy(dx: 0.5, dy: 2.5)
+            let pillColor: NSColor
+            if state.isPinned {
+                pillColor = NSColor(calibratedRed: 0.24, green: 0.76, blue: 0.96, alpha: isDark ? 0.28 : 0.20)
+            } else {
+                pillColor = (isDark ? NSColor.white : NSColor.labelColor).withAlphaComponent(0.20)
+            }
+            pillColor.setFill()
+            NSBezierPath(roundedRect: pillRect, xRadius: 5, yRadius: 5).fill()
         }
 
         let imgSize = img.size
@@ -510,9 +517,15 @@ private final class TuckToggleView: NSView {
             height: imgSize.height
         )
 
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let opacity: CGFloat = state.isCollapsed ? 0.84 : 1.0
-        let tint: NSColor = (isDark ? NSColor.white : NSColor.labelColor).withAlphaComponent(opacity)
+        let tint: NSColor
+        if state.isPinned {
+            tint = isDark
+                ? NSColor(calibratedRed: 0.42, green: 0.88, blue: 1.0, alpha: 1.0)
+                : NSColor(calibratedRed: 0.05, green: 0.48, blue: 0.78, alpha: 1.0)
+        } else {
+            let opacity: CGFloat = state.isCollapsed ? 0.78 : 1.0
+            tint = (isDark ? NSColor.white : NSColor.labelColor).withAlphaComponent(opacity)
+        }
 
         let tinted = img.copy() as? NSImage ?? img
         tinted.isTemplate = false
