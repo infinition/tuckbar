@@ -12,7 +12,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     private var guidePopover: NSPopover?
     private var windowObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
-    private var isAdjustingLength = false
+    private var lastLengthAdjustmentTime: TimeInterval = 0
 
     public init(coordinator: TuckCoordinator) {
         self.coordinator = coordinator
@@ -80,7 +80,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         view.update(style: settings.iconStyle, isCollapsed: collapsed)
 
-        isAdjustingLength = true
+        lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
         if collapsed {
             if let win = item.button?.window, let screen = win.screen ?? NSScreen.main {
                 let target = TuckLayoutPolicy.collapsedLength(
@@ -95,7 +95,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         } else {
             item.length = TuckLayoutPolicy.expandedToggleLength
         }
-        isAdjustingLength = false
+        lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
 
         if let button = item.button {
             view.frame = button.bounds
@@ -202,7 +202,8 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     }
 
     private func reconcileCollapsedWidthIfNeeded() {
-        guard !isAdjustingLength,
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastLengthAdjustmentTime >= 0.35,
               coordinator.isCollapsed,
               let item = toggleItem,
               let win = item.button?.window,
@@ -216,12 +217,12 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
             screenFrame: screen.frame,
             auxiliaryTopRightArea: screen.auxiliaryTopRightArea
         ) {
-            isAdjustingLength = true
+            lastLengthAdjustmentTime = now
             item.length = nextLength
             if let button = item.button {
                 toggleView?.frame = button.bounds
             }
-            isAdjustingLength = false
+            lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
         }
     }
 
@@ -402,6 +403,7 @@ private final class TuckToggleView: NSView {
 
     private var iconStyle: ToggleIconStyle = .infinity
     private var isCollapsed: Bool = false
+    private var isPressingIcon: Bool = false
 
     func update(style: ToggleIconStyle, isCollapsed: Bool) {
         self.iconStyle = style
@@ -428,10 +430,28 @@ private final class TuckToggleView: NSView {
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         guard isPointInIconZone(local) else { return }
+        if event.modifierFlags.contains(.command) {
+            super.mouseDown(with: event)
+            return
+        }
         if event.modifierFlags.contains(.control) {
             onRightClick?(event)
-        } else {
-            onLeftClick?()
+            return
+        }
+        isPressingIcon = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let wasPressing = isPressingIcon
+        isPressingIcon = false
+        needsDisplay = true
+        guard wasPressing else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInIconZone(local) else { return }
+        // Defer length mutation to next run loop turn so AppKit finishes mouseUp tracking cleanly.
+        DispatchQueue.main.async { [weak self] in
+            self?.onLeftClick?()
         }
     }
 
@@ -445,6 +465,13 @@ private final class TuckToggleView: NSView {
         super.draw(dirtyRect)
         let img = TuckBarGlyph.toggleImage(style: iconStyle, isCollapsed: isCollapsed)
         let slot = iconSlotRect
+
+        if isPressingIcon {
+            let pillRect = slot.insetBy(dx: 1, dy: 3)
+            NSColor.labelColor.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
+        }
+
         let imgSize = img.size
         let drawRect = NSRect(
             x: round(slot.midX - imgSize.width / 2.0),

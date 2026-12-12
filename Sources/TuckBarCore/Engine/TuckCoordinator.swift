@@ -2,11 +2,14 @@ import Foundation
 import AppKit
 import Combine
 import Darwin
+import os
 import ServiceManagement
 
 @MainActor
 public final class TuckCoordinator: ObservableObject {
     public static let shared = TuckCoordinator()
+
+    private static let logger = Logger(subsystem: "com.infinition.TuckBar", category: "state")
 
     @Published public var settings: TuckBarSettings
     @Published public private(set) var isCollapsed: Bool = false
@@ -17,6 +20,7 @@ public final class TuckCoordinator: ObservableObject {
     private var autoCollapseWorkItem: DispatchWorkItem?
     private var isStarted = false
     private var isMenuOrPopoverActive = false
+    private var lastToggleTimestamp: TimeInterval = 0
 
     public init(settingsStore: SettingsStore = SettingsStore(), isDemoMode: Bool = false) {
         self.settingsStore = settingsStore
@@ -63,6 +67,12 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func toggle() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastToggleTimestamp >= 0.30 else {
+            Self.logger.debug("Ignored rapid duplicate toggle")
+            return
+        }
+        lastToggleTimestamp = now
         if isCollapsed {
             expand()
         } else {
@@ -71,12 +81,14 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func expand() {
+        Self.logger.info("Expanding menu bar (autoCollapse=\(self.settings.autoCollapseSeconds, privacy: .public)s)")
         isCollapsed = false
         statusBarController?.applyState()
         scheduleAutoCollapseIfNeeded()
     }
 
     public func collapse() {
+        Self.logger.info("Collapsing menu bar")
         cancelAutoCollapse()
         isCollapsed = true
         statusBarController?.applyState()
