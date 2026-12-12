@@ -2,51 +2,55 @@ import AppKit
 
 @MainActor
 public enum TuckBarGlyph {
-    public static func toggleImage(style: ToggleIconStyle, state: TuckState) -> NSImage {
-        let isCollapsed = state.isCollapsed
-        let isPinned = state.isPinned
-
+    public static func toggleImage(style: ToggleIconStyle, isCollapsed: Bool) -> NSImage {
         switch style {
         case .infinity:
-            // Keep collapsed and temporary-expanded strictly thin (.regular);
-            // reserve unmistakable bold (.black) exclusively for pinned-open state.
-            let weight: NSFont.Weight = isPinned ? .black : .regular
-            let size: CGFloat = isPinned ? 14.5 : 13.5
-            let cfg = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
             if let img = NSImage(systemSymbolName: "infinity", accessibilityDescription: "TuckBar")?
                 .withSymbolConfiguration(cfg) {
                 img.isTemplate = true
                 return img
             }
-            return drawFallbackInfinity(isPinned: isPinned)
+            return drawFallbackInfinity(isCollapsed: isCollapsed)
 
         case .chevron:
             let symbol = isCollapsed ? "chevron.left" : "chevron.right"
-            let weight: NSFont.Weight = isPinned ? .black : .regular
-            let cfg = NSImage.SymbolConfiguration(pointSize: 12.0, weight: weight)
+            let cfg = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .semibold)
             if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "TuckBar")?
                 .withSymbolConfiguration(cfg) {
                 img.isTemplate = true
                 return img
             }
-            return drawFallbackInfinity(isPinned: isPinned)
+            return drawFallbackInfinity(isCollapsed: isCollapsed)
 
         case .dot:
-            let symbol = isPinned ? "record.circle.fill" : (isCollapsed ? "circle.fill" : "circle")
-            let cfg = NSImage.SymbolConfiguration(pointSize: isPinned ? 11.0 : 8.5, weight: .semibold)
+            let symbol = isCollapsed ? "circle.fill" : "circle"
+            let cfg = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .medium)
             if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "TuckBar")?
                 .withSymbolConfiguration(cfg) {
                 img.isTemplate = true
                 return img
             }
-            return drawFallbackInfinity(isPinned: isPinned)
+            return drawFallbackInfinity(isCollapsed: isCollapsed)
         }
     }
 
-    private static func drawFallbackInfinity(isPinned: Bool) -> NSImage {
+    public static func dividerImage() -> NSImage {
+        let size = NSSize(width: 10, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            let pill = NSRect(x: rect.midX - 1.0, y: rect.midY - 6.0, width: 2.0, height: 12.0)
+            NSColor.labelColor.withAlphaComponent(0.42).setFill()
+            NSBezierPath(roundedRect: pill, xRadius: 1.0, yRadius: 1.0).fill()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    private static func drawFallbackInfinity(isCollapsed: Bool) -> NSImage {
         let size = NSSize(width: 20, height: 16)
         let img = NSImage(size: size, flipped: false) { rect in
-            let lineWidth: CGFloat = isPinned ? 2.4 : 1.6
+            let lineWidth: CGFloat = isCollapsed ? 1.6 : 2.1
             NSColor.labelColor.setStroke()
             let r: CGFloat = 3.5
             let left = NSBezierPath(ovalIn: NSRect(x: rect.midX - r * 2 - 0.5, y: rect.midY - r, width: r * 2, height: r * 2))

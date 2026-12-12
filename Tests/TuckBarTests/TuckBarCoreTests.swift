@@ -2,17 +2,6 @@ import XCTest
 @testable import TuckBarCore
 
 final class TuckBarCoreTests: XCTestCase {
-    func testThreeStateCycleWithAndWithoutAutoCollapse() {
-        // With auto-collapse enabled: collapsed -> expandedTemporary -> expandedPinned -> collapsed
-        XCTAssertEqual(TuckState.collapsed.nextState(autoCollapseEnabled: true), .expandedTemporary)
-        XCTAssertEqual(TuckState.expandedTemporary.nextState(autoCollapseEnabled: true), .expandedPinned)
-        XCTAssertEqual(TuckState.expandedPinned.nextState(autoCollapseEnabled: true), .collapsed)
-
-        // With auto-collapse disabled: direct 2-state toggle collapsed <-> expandedPinned
-        XCTAssertEqual(TuckState.collapsed.nextState(autoCollapseEnabled: false), .expandedPinned)
-        XCTAssertEqual(TuckState.expandedPinned.nextState(autoCollapseEnabled: false), .collapsed)
-    }
-
     func testCollapsedLengthOnNotchedDisplay() {
         let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
         let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)
@@ -43,6 +32,43 @@ final class TuckBarCoreTests: XCTestCase {
         )
         // 2100 - (0 + 380) - 14 = 1706
         XCTAssertEqual(len, 1706)
+    }
+
+    func testAdjustedCollapsedLengthCompensatesDrift() {
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)
+
+        // Small jitter inside tolerance -> nil (no layout churn)
+        XCTAssertNil(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 1012,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            )
+        )
+
+        // Adjacent icon shrank so minX drifted +20 pt right -> widen by 20 pt back to notch edge
+        XCTAssertEqual(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 1030,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            ),
+            320
+        )
+
+        // Adjacent icon grew so minX drifted -18 pt into notch -> narrow by 18 pt
+        XCTAssertEqual(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 992,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            ),
+            282
+        )
     }
 
     func testSettingsStoreRoundTripAndClamping() {

@@ -4,12 +4,10 @@
   "app.footprint": "TuckBar {version} ({memory})",
 
   "action.expand": "Reveal tucked icons",
-  "action.pin_open": "Pin open (pause auto-tuck)",
   "action.collapse": "Tuck icons away",
 
   "tooltip.collapsed": "TuckBar: Click to reveal tucked icons (Right-click for menu)",
-  "tooltip.expanded": "TuckBar: Auto-tuck active. Click again to pin open (Right-click for menu)",
-  "tooltip.pinned": "TuckBar: Pinned open. Click to tuck icons away (Right-click for menu)",
+  "tooltip.expanded": "TuckBar: Click to tuck icons away (Right-click for menu)",
   "tooltip.separator": "TuckBar boundary: Command-drag icons to the left of this divider to hide them",
   "tooltip.order_warning": "TuckBar: Command-drag the divider back to the left of the main icon",
 
