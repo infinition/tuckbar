@@ -2,6 +2,17 @@ import XCTest
 @testable import TuckBarCore
 
 final class TuckBarCoreTests: XCTestCase {
+    func testThreeStateCycleWithAndWithoutAutoCollapse() {
+        // With auto-collapse enabled: collapsed -> expandedTemporary -> expandedPinned -> collapsed
+        XCTAssertEqual(TuckState.collapsed.nextState(autoCollapseEnabled: true), .expandedTemporary)
+        XCTAssertEqual(TuckState.expandedTemporary.nextState(autoCollapseEnabled: true), .expandedPinned)
+        XCTAssertEqual(TuckState.expandedPinned.nextState(autoCollapseEnabled: true), .collapsed)
+
+        // With auto-collapse disabled: direct 2-state toggle collapsed <-> expandedPinned
+        XCTAssertEqual(TuckState.collapsed.nextState(autoCollapseEnabled: false), .expandedPinned)
+        XCTAssertEqual(TuckState.expandedPinned.nextState(autoCollapseEnabled: false), .collapsed)
+    }
+
     func testCollapsedLengthOnNotchedDisplay() {
         let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
         let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)

@@ -4,10 +4,12 @@
   "app.footprint": "TuckBar {version} ({memory})",
 
   "action.expand": "Afficher les icônes masquées",
+  "action.pin_open": "Épingler ouvert (sans repli auto)",
   "action.collapse": "Masquer les icônes",
 
   "tooltip.collapsed": "TuckBar : Clic gauche pour révéler les icônes (Clic droit pour le menu)",
-  "tooltip.expanded": "TuckBar : Clic gauche pour masquer les icônes (Clic droit pour le menu)",
+  "tooltip.expanded": "TuckBar : Repli auto actif. Clic à nouveau pour épingler ouvert (Clic droit pour le menu)",
+  "tooltip.pinned": "TuckBar : Épinglé ouvert. Clic gauche pour masquer les icônes (Clic droit pour le menu)",
   "tooltip.separator": "Limite TuckBar : Maintenez Commande et glissez des icônes à gauche de ce repère",
   "tooltip.order_warning": "TuckBar : Glissez le séparateur à gauche de l'icône principale avec Commande",
 

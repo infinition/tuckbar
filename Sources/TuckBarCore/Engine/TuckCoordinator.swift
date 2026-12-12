@@ -12,7 +12,10 @@ public final class TuckCoordinator: ObservableObject {
     private static let logger = Logger(subsystem: "com.infinition.TuckBar", category: "state")
 
     @Published public var settings: TuckBarSettings
-    @Published public private(set) var isCollapsed: Bool = false
+    @Published public private(set) var state: TuckState = .expandedTemporary
+
+    public var isCollapsed: Bool { state.isCollapsed }
+    public var isPinned: Bool { state.isPinned }
 
     private let settingsStore: SettingsStore
     private let isDemoMode: Bool
@@ -44,17 +47,19 @@ public final class TuckCoordinator: ObservableObject {
         self.statusBarController = controller
 
         if !settings.hasCompletedOnboarding {
-            isCollapsed = false
+            state = .expandedPinned
             controller.applyState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.statusBarController?.showGuidePopover()
             }
         } else if settings.collapseAtLaunch {
+            state = .expandedTemporary
+            controller.applyState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.collapse()
             }
         } else {
-            isCollapsed = false
+            state = .expandedPinned
             controller.applyState()
         }
     }
@@ -68,29 +73,41 @@ public final class TuckCoordinator: ObservableObject {
 
     public func toggle() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastToggleTimestamp >= 0.30 else {
+        guard now - lastToggleTimestamp >= 0.25 else {
             Self.logger.debug("Ignored rapid duplicate toggle")
             return
         }
         lastToggleTimestamp = now
-        if isCollapsed {
-            expand()
-        } else {
+
+        let next = state.nextState(autoCollapseEnabled: settings.autoCollapseSeconds > 0)
+        switch next {
+        case .collapsed:
             collapse()
+        case .expandedTemporary:
+            expandTemporary()
+        case .expandedPinned:
+            pinOpen()
         }
     }
 
-    public func expand() {
-        Self.logger.info("Expanding menu bar (autoCollapse=\(self.settings.autoCollapseSeconds, privacy: .public)s)")
-        isCollapsed = false
+    public func expandTemporary() {
+        Self.logger.info("Expanding temporarily (autoCollapse=\(self.settings.autoCollapseSeconds, privacy: .public)s)")
+        state = .expandedTemporary
         statusBarController?.applyState()
         scheduleAutoCollapseIfNeeded()
+    }
+
+    public func pinOpen() {
+        Self.logger.info("Pinning menu bar open (auto-collapse paused)")
+        cancelAutoCollapse()
+        state = .expandedPinned
+        statusBarController?.applyState()
     }
 
     public func collapse() {
         Self.logger.info("Collapsing menu bar")
         cancelAutoCollapse()
-        isCollapsed = true
+        state = .collapsed
         statusBarController?.applyState()
     }
 
@@ -104,21 +121,21 @@ public final class TuckCoordinator: ObservableObject {
         isMenuOrPopoverActive = active
         if active {
             cancelAutoCollapse()
-        } else if !isCollapsed {
+        } else if state == .expandedTemporary {
             scheduleAutoCollapseIfNeeded()
         }
     }
 
     public func showGuide() {
-        if isCollapsed {
-            expand()
+        if state == .collapsed {
+            pinOpen()
         }
         statusBarController?.showGuidePopover()
     }
 
     public func resetIconLayout() {
         cancelAutoCollapse()
-        isCollapsed = false
+        state = .expandedTemporary
         statusBarController?.resetLayout()
         scheduleAutoCollapseIfNeeded()
     }
@@ -140,8 +157,13 @@ public final class TuckCoordinator: ObservableObject {
         if loginChanged {
             applyLaunchAtLogin(next.launchAtLogin)
         }
-        if autoChanged && !isCollapsed && !isMenuOrPopoverActive {
-            scheduleAutoCollapseIfNeeded()
+        if autoChanged {
+            if next.autoCollapseSeconds == 0 && state == .expandedTemporary {
+                cancelAutoCollapse()
+                state = .expandedPinned
+            } else if state == .expandedTemporary && !isMenuOrPopoverActive {
+                scheduleAutoCollapseIfNeeded()
+            }
         }
 
         statusBarController?.applyState()
@@ -161,17 +183,17 @@ public final class TuckCoordinator: ObservableObject {
         NSApp.terminate(nil)
     }
 
-    // MARK: - One-shot Auto-Collapse (Zero Timers While Collapsed)
+    // MARK: - One-shot Auto-Collapse (Active Only While expandedTemporary)
 
     private func scheduleAutoCollapseIfNeeded() {
         cancelAutoCollapse()
-        guard !isDemoMode, !isCollapsed, !isMenuOrPopoverActive else { return }
+        guard !isDemoMode, state == .expandedTemporary, !isMenuOrPopoverActive else { return }
         let delay = settings.autoCollapseSeconds
         guard delay > 0 else { return }
 
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
-                guard let self, !self.isCollapsed, !self.isMenuOrPopoverActive else { return }
+                guard let self, self.state == .expandedTemporary, !self.isMenuOrPopoverActive else { return }
                 self.collapse()
             }
         }

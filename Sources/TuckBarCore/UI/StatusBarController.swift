@@ -75,10 +75,11 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     public func applyState() {
         guard let item = toggleItem, let view = toggleView else { return }
         let l10n = L10n.shared
-        let collapsed = coordinator.isCollapsed
+        let state = coordinator.state
+        let collapsed = state.isCollapsed
         let settings = coordinator.settings
 
-        view.update(style: settings.iconStyle, isCollapsed: collapsed)
+        view.update(style: settings.iconStyle, state: state)
 
         lastLengthAdjustmentTime = ProcessInfo.processInfo.systemUptime
         if collapsed {
@@ -99,7 +100,14 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         if let button = item.button {
             view.frame = button.bounds
-            button.toolTip = collapsed ? l10n.t("tooltip.collapsed") : l10n.t("tooltip.expanded")
+            switch state {
+            case .collapsed:
+                button.toolTip = l10n.t("tooltip.collapsed")
+            case .expandedTemporary:
+                button.toolTip = l10n.t("tooltip.expanded")
+            case .expandedPinned:
+                button.toolTip = l10n.t("tooltip.pinned")
+            }
         }
     }
 
@@ -245,10 +253,23 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         let settings = coordinator.settings
         let menu = NSMenu()
 
-        let toggleTitle = coordinator.isCollapsed ? l10n.t("action.expand") : l10n.t("action.collapse")
-        let toggleMenuItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggle), keyEquivalent: "")
-        toggleMenuItem.target = self
-        menu.addItem(toggleMenuItem)
+        switch coordinator.state {
+        case .collapsed:
+            let expandItem = NSMenuItem(title: l10n.t("action.expand"), action: #selector(menuExpand), keyEquivalent: "")
+            expandItem.target = self
+            menu.addItem(expandItem)
+        case .expandedTemporary:
+            let pinItem = NSMenuItem(title: l10n.t("action.pin_open"), action: #selector(menuPinOpen), keyEquivalent: "")
+            pinItem.target = self
+            menu.addItem(pinItem)
+            let collapseItem = NSMenuItem(title: l10n.t("action.collapse"), action: #selector(menuCollapse), keyEquivalent: "")
+            collapseItem.target = self
+            menu.addItem(collapseItem)
+        case .expandedPinned:
+            let collapseItem = NSMenuItem(title: l10n.t("action.collapse"), action: #selector(menuCollapse), keyEquivalent: "")
+            collapseItem.target = self
+            menu.addItem(collapseItem)
+        }
 
         menu.addItem(.separator())
 
@@ -353,8 +374,16 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         return menu
     }
 
-    @objc private func menuToggle() {
-        coordinator.toggle()
+    @objc private func menuExpand() {
+        coordinator.expandTemporary()
+    }
+
+    @objc private func menuPinOpen() {
+        coordinator.pinOpen()
+    }
+
+    @objc private func menuCollapse() {
+        coordinator.collapse()
     }
 
     @objc private func menuSelectAutoCollapse(_ sender: NSMenuItem) {
@@ -402,12 +431,12 @@ private final class TuckToggleView: NSView {
     var onRightClick: ((NSEvent) -> Void)?
 
     private var iconStyle: ToggleIconStyle = .infinity
-    private var isCollapsed: Bool = false
+    private var state: TuckState = .collapsed
     private var isPressingIcon: Bool = false
 
-    func update(style: ToggleIconStyle, isCollapsed: Bool) {
+    func update(style: ToggleIconStyle, state: TuckState) {
         self.iconStyle = style
-        self.isCollapsed = isCollapsed
+        self.state = state
         needsDisplay = true
     }
 
@@ -463,12 +492,13 @@ private final class TuckToggleView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let img = TuckBarGlyph.toggleImage(style: iconStyle, isCollapsed: isCollapsed)
+        let img = TuckBarGlyph.toggleImage(style: iconStyle, state: state)
         let slot = iconSlotRect
 
-        if isPressingIcon {
+        if isPressingIcon || state.isPinned {
             let pillRect = slot.insetBy(dx: 1, dy: 3)
-            NSColor.labelColor.withAlphaComponent(0.16).setFill()
+            let alpha: CGFloat = isPressingIcon ? 0.22 : 0.14
+            NSColor.labelColor.withAlphaComponent(alpha).setFill()
             NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
         }
 
@@ -481,8 +511,8 @@ private final class TuckToggleView: NSView {
         )
 
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let tint: NSColor = (isDark ? NSColor.white : NSColor.labelColor)
-            .withAlphaComponent(isCollapsed ? 0.90 : 1.0)
+        let opacity: CGFloat = state.isCollapsed ? 0.84 : 1.0
+        let tint: NSColor = (isDark ? NSColor.white : NSColor.labelColor).withAlphaComponent(opacity)
 
         let tinted = img.copy() as? NSImage ?? img
         tinted.isTemplate = false

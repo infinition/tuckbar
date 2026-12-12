@@ -1,6 +1,29 @@
 import Foundation
 import CoreGraphics
 
+public enum TuckState: String, Equatable, Sendable {
+    case collapsed
+    case expandedTemporary
+    case expandedPinned
+
+    public var isCollapsed: Bool { self == .collapsed }
+    public var isPinned: Bool { self == .expandedPinned }
+    public var isExpanded: Bool { self != .collapsed }
+
+    /// Cycles collapsed -> expandedTemporary -> expandedPinned -> collapsed when auto-collapse is active,
+    /// or directly collapsed <-> expandedPinned when auto-collapse is disabled.
+    public func nextState(autoCollapseEnabled: Bool) -> TuckState {
+        switch self {
+        case .collapsed:
+            return autoCollapseEnabled ? .expandedTemporary : .expandedPinned
+        case .expandedTemporary:
+            return .expandedPinned
+        case .expandedPinned:
+            return .collapsed
+        }
+    }
+}
+
 public enum TuckLayoutPolicy {
     public static let expandedToggleLength: CGFloat = 24
     public static let iconHitZoneWidth: CGFloat = 28
