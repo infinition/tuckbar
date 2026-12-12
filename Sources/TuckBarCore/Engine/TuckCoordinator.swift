@@ -10,7 +10,6 @@ public final class TuckCoordinator: ObservableObject {
 
     @Published public var settings: TuckBarSettings
     @Published public private(set) var isCollapsed: Bool = false
-    @Published public private(set) var isOrderInvalid: Bool = false
 
     private let settingsStore: SettingsStore
     private let isDemoMode: Bool
@@ -43,13 +42,11 @@ public final class TuckCoordinator: ObservableObject {
         if !settings.hasCompletedOnboarding {
             isCollapsed = false
             controller.applyState()
-            // Present concise onboarding guide once so the user knows how to Command-drag icons.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.statusBarController?.showGuidePopover()
             }
         } else if settings.collapseAtLaunch {
-            // Brief yield so macOS finishes laying out status item windows before measuring order.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.collapse()
             }
         } else {
@@ -74,7 +71,6 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func expand() {
-        isOrderInvalid = false
         isCollapsed = false
         statusBarController?.applyState()
         scheduleAutoCollapseIfNeeded()
@@ -82,13 +78,6 @@ public final class TuckCoordinator: ObservableObject {
 
     public func collapse() {
         cancelAutoCollapse()
-        if let controller = statusBarController, !controller.isSeparatorLeftOfToggle() {
-            isOrderInvalid = true
-            isCollapsed = false
-            controller.applyState()
-            return
-        }
-        isOrderInvalid = false
         isCollapsed = true
         statusBarController?.applyState()
     }
@@ -117,7 +106,6 @@ public final class TuckCoordinator: ObservableObject {
 
     public func resetIconLayout() {
         cancelAutoCollapse()
-        isOrderInvalid = false
         isCollapsed = false
         statusBarController?.resetLayout()
         scheduleAutoCollapseIfNeeded()

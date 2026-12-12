@@ -30,9 +30,9 @@
 
   "guide.title": "Organize your menu bar",
   "guide.subtitle": "Zero system permissions. Zero background polling.",
-  "guide.step1": "1. Hold Command (⌘) and drag secondary icons to the left of the vertical divider.",
-  "guide.step2": "2. Keep essential icons to the right of the TuckBar icon so they stay visible.",
-  "guide.step3": "3. Left-click the TuckBar icon to reveal or tuck icons. Right-click anytime for settings.",
+  "guide.step1": "1. Hold Command (⌘) and drag the ∞ icon directly to the right of the icons you want to hide.",
+  "guide.step2": "2. Every icon to the left of ∞ tucks away; icons to the right stay always visible.",
+  "guide.step3": "3. Left-click ∞ to reveal or tuck icons. Right-click anytime for settings.",
   "guide.order_warning": "The divider is currently to the right of the TuckBar icon. Hold Command (⌘) and drag it to the left before tucking.",
   "guide.auto_collapse": "Auto-tuck delay",
   "guide.icon_style": "Menu bar icon",

@@ -34,11 +34,11 @@ A clean infinity (`∞`) icon stays visible in your menu bar and hides every ico
 
 ### Features
 
-- **One-click hide and reveal**: left-click the TuckBar icon (`∞`) to toggle secondary icons on its left. Right-click anytime for the native menu.
-- **Zero system permissions**: works natively using two `NSStatusItem` instances (`autosaveName` persisted by macOS across reboots). Never asks for Screen Recording or Accessibility access.
-- **Self-lockout protection**: automatically checks item order before collapsing so you can never accidentally hide the TuckBar icon itself if the divider is dragged to the wrong side.
+- **One-click hide and reveal**: left-click the single TuckBar icon (`∞`) to tuck or reveal every menu bar icon to its left. Right-click anytime for the native menu.
+- **Single-icon notch-aware design**: uses one single `NSStatusItem` whose glyph stays right-aligned while its transparent spacer fills the exact distance to the MacBook notch (`auxiliaryTopRightArea`) or left menu boundary. Drag `∞` anywhere with `Command + drag` without worrying about a second hidden divider.
+- **Zero system permissions**: works purely through native AppKit (`NSStatusItem` with `autosaveName` persisted across reboots). Never asks for Screen Recording or Accessibility access.
 - **Auto-tuck delay**: configurable one-shot auto-collapse (`Off`, `5 s`, `10 s`, `15 s`, `30 s`) that runs only while expanded and stays completely idle when collapsed.
-- **Configurable icon style**: choose Infinity (`∞`), Chevron (`‹` / `›`), or Minimal Dot (`•`), plus an optional vertical divider cue when expanded for easy `Command + drag` icon placement.
+- **Configurable icon style**: choose Infinity (`∞`), Chevron (`‹` / `›`), or Minimal Dot (`•`).
 - **Native integration**: Collapse at launch, Reset icon layout, Launch at Login (`SMAppService`), bilingual English and French interface (`locales/en.json`, `locales/fr.json`), and live self-footprint readout inside the menu.
 
 ### Resource Efficiency
@@ -107,11 +107,11 @@ Une icône boucle infinie (`∞`) reste visible dans la barre des menus et masqu
 
 ### Fonctionnalités
 
-- **Masquage et révélation en un clic** : clic gauche sur l'icône TuckBar (`∞`) pour afficher ou replier les icônes secondaires à sa gauche. Clic droit à tout moment pour ouvrir le menu natif.
-- **Zéro permission système** : fonctionne uniquement avec deux `NSStatusItem` natifs (ordre mémorisé par macOS via `autosaveName`). Aucune demande d'Accessibilité ni d'Enregistrement d'écran.
-- **Protection anti-blocage** : vérifie l'ordre des éléments avant de masquer afin d'empêcher de cacher l'icône `∞` elle-même si le séparateur est déplacé du mauvais côté.
+- **Masquage et révélation en un clic** : clic gauche sur l'unique icône TuckBar (`∞`) pour masquer ou révéler toutes les icônes situées à sa gauche. Clic droit à tout moment pour ouvrir le menu natif.
+- **Design mono-icône adapté à l'encoche** : repose sur un seul `NSStatusItem` dont le symbole reste aligné à droite pendant que sa zone transparente remplit exactement l'espace jusqu'à l'encoche (`auxiliaryTopRightArea`) ou la limite des menus. Déplacez `∞` où vous voulez avec `Commande + glisser`, sans séparateur secondaire à déplacer.
+- **Zéro permission système** : fonctionne uniquement via AppKit natif (`NSStatusItem` avec `autosaveName` mémorisé entre redémarrages). Aucune demande d'Accessibilité ni d'Enregistrement d'écran.
 - **Repli automatique réglable** : délai unique configurable (`Désactivé`, `5 s`, `10 s`, `15 s`, `30 s`) actif uniquement lorsque la barre est dépliée, totalement inactif au repos.
-- **Style d'icône au choix** : Infini (`∞`), Chevron (`‹` / `›`) ou Point minimal (`•`), avec repère vertical discret lorsque la barre est dépliée pour faciliter le placement par `Commande + glisser`.
+- **Style d'icône au choix** : Infini (`∞`), Chevron (`‹` / `›`) ou Point minimal (`•`).
 - **Intégration native** : masquage au lancement, réinitialisation de la position, lancement au démarrage (`SMAppService`), interface complète français et anglais (`locales/fr.json`, `locales/en.json`), et empreinte mémoire réelle affichée dans le menu.
 
 ### Sobriété et efficacité

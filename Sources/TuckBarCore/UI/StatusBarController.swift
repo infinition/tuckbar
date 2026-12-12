@@ -4,12 +4,15 @@ import SwiftUI
 @MainActor
 public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDelegate {
     private static let toggleAutosaveName = "com.infinition.TuckBar.toggle"
-    private static let separatorAutosaveName = "com.infinition.TuckBar.separator"
+    private static let legacySeparatorAutosaveName = "com.infinition.TuckBar.separator"
 
     private unowned let coordinator: TuckCoordinator
     private var toggleItem: NSStatusItem?
-    private var separatorItem: NSStatusItem?
+    private var toggleView: TuckToggleView?
     private var guidePopover: NSPopover?
+    private var windowObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
+    private var isAdjustingLength = false
 
     public init(coordinator: TuckCoordinator) {
         self.coordinator = coordinator
@@ -19,87 +22,84 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     public func install() {
         guard toggleItem == nil else { return }
 
-        // Create toggle item FIRST, then separator SECOND.
-        // macOS places newly created status items to the LEFT of existing ones,
-        // so the separator naturally lands immediately to the left of the infinity icon.
-        let toggle = NSStatusBar.system.statusItem(withLength: TuckLayoutPolicy.toggleItemLength)
-        toggle.autosaveName = Self.toggleAutosaveName
-        if let button = toggle.button {
-            button.target = self
-            button.action = #selector(handleToggleClick(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.imagePosition = .imageOnly
+        // Clean up any legacy separator preference from earlier builds.
+        UserDefaults.standard.removeObject(
+            forKey: "NSStatusItem Preferred Position \(Self.legacySeparatorAutosaveName)"
+        )
+
+        let item = NSStatusBar.system.statusItem(withLength: TuckLayoutPolicy.expandedToggleLength)
+        item.autosaveName = Self.toggleAutosaveName
+
+        let view = TuckToggleView()
+        view.onLeftClick = { [weak self] in
+            self?.coordinator.toggle()
+        }
+        view.onRightClick = { [weak self] event in
+            self?.closeGuidePopover()
+            self?.showContextMenu(with: event)
         }
 
-        let separator = NSStatusBar.system.statusItem(withLength: TuckLayoutPolicy.expandedDividerVisibleLength)
-        separator.autosaveName = Self.separatorAutosaveName
-        if let sepButton = separator.button {
-            sepButton.imagePosition = .imageOnly
-            sepButton.isEnabled = false
+        if let button = item.button {
+            button.title = ""
+            button.image = nil
+            view.frame = button.bounds
+            view.autoresizingMask = [.width, .height]
+            button.addSubview(view)
         }
 
-        self.toggleItem = toggle
-        self.separatorItem = separator
+        self.toggleItem = item
+        self.toggleView = view
+
+        installGeometryObservers()
         applyState()
     }
 
     public func uninstall() {
+        removeGeometryObservers()
         closeGuidePopover()
-        if let separator = separatorItem {
-            NSStatusBar.system.removeStatusItem(separator)
+        if let item = toggleItem {
+            NSStatusBar.system.removeStatusItem(item)
         }
-        if let toggle = toggleItem {
-            NSStatusBar.system.removeStatusItem(toggle)
-        }
-        separatorItem = nil
         toggleItem = nil
+        toggleView = nil
     }
 
     public func resetLayout() {
         uninstall()
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: "NSStatusItem Preferred Position \(Self.toggleAutosaveName)")
-        defaults.removeObject(forKey: "NSStatusItem Preferred Position \(Self.separatorAutosaveName)")
+        defaults.removeObject(forKey: "NSStatusItem Preferred Position \(Self.legacySeparatorAutosaveName)")
         install()
     }
 
-    public func isSeparatorLeftOfToggle() -> Bool {
-        let sepX = separatorItem?.button?.window?.frame.minX
-        let togX = toggleItem?.button?.window?.frame.minX
-        return TuckLayoutPolicy.canSafelyCollapse(separatorMinX: sepX, toggleMinX: togX)
-    }
-
     public func applyState() {
+        guard let item = toggleItem, let view = toggleView else { return }
         let l10n = L10n.shared
         let collapsed = coordinator.isCollapsed
         let settings = coordinator.settings
 
-        if let toggle = toggleItem, let button = toggle.button {
-            button.image = TuckBarGlyph.toggleImage(style: settings.iconStyle, isCollapsed: collapsed)
-            button.alphaValue = collapsed ? 0.92 : 1.0
-            if coordinator.isOrderInvalid {
-                button.toolTip = l10n.t("tooltip.order_warning")
+        view.update(style: settings.iconStyle, isCollapsed: collapsed)
+
+        isAdjustingLength = true
+        if collapsed {
+            if let win = item.button?.window, let screen = win.screen ?? NSScreen.main {
+                let target = TuckLayoutPolicy.collapsedLength(
+                    itemMaxX: win.frame.maxX,
+                    screenFrame: screen.frame,
+                    auxiliaryTopRightArea: screen.auxiliaryTopRightArea
+                )
+                item.length = target
             } else {
-                button.toolTip = collapsed ? l10n.t("tooltip.collapsed") : l10n.t("tooltip.expanded")
+                item.length = TuckLayoutPolicy.expandedToggleLength
             }
+        } else {
+            item.length = TuckLayoutPolicy.expandedToggleLength
         }
+        isAdjustingLength = false
 
-        if let separator = separatorItem {
-            let targetLength = TuckLayoutPolicy.separatorLength(
-                isCollapsed: collapsed,
-                showDividerWhenExpanded: settings.showDividerWhenExpanded
-            )
-            separator.length = targetLength
-
-            if let sepButton = separator.button {
-                if collapsed {
-                    sepButton.image = nil
-                    sepButton.toolTip = nil
-                } else {
-                    sepButton.image = settings.showDividerWhenExpanded ? TuckBarGlyph.dividerImage() : nil
-                    sepButton.toolTip = l10n.t("tooltip.separator")
-                }
-            }
+        if let button = item.button {
+            view.frame = button.bounds
+            button.toolTip = collapsed ? l10n.t("tooltip.collapsed") : l10n.t("tooltip.expanded")
         }
     }
 
@@ -123,7 +123,13 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         }
 
         coordinator.setMenuOrPopoverActive(true)
-        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let anchorRect = NSRect(
+            x: max(0, button.bounds.maxX - TuckLayoutPolicy.expandedToggleLength),
+            y: button.bounds.minY,
+            width: min(TuckLayoutPolicy.expandedToggleLength, button.bounds.width),
+            height: button.bounds.height
+        )
+        pop.show(relativeTo: anchorRect, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -141,7 +147,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
     private func teardownGuidePopover() {
         coordinator.setMenuOrPopoverActive(false)
-        // Release SwiftUI hosting tree immediately when guide closes so resting RAM stays minimal.
         guidePopover?.contentViewController = nil
     }
 
@@ -154,31 +159,80 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         return pop
     }
 
-    // MARK: - Click & Native Context Menu
+    // MARK: - Dynamic Geometry Sync (Notch / Screen / Adjacent Icon Changes)
 
-    @objc private func handleToggleClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else {
-            coordinator.toggle()
-            return
+    private func installGeometryObservers() {
+        removeGeometryObservers()
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.reconcileCollapsedWidthIfNeeded()
+            }
         }
-        let isRightClick = event.type == .rightMouseUp
-            || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
 
-        if isRightClick {
-            closeGuidePopover()
-            showContextMenu(anchor: sender)
-        } else {
-            coordinator.toggle()
+        // Observe window movement of the status item so changes to adjacent icons or display layout
+        // keep the collapsed spacer flush with the notch edge.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let win = self.toggleItem?.button?.window else { return }
+            self.windowObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didMoveNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.reconcileCollapsedWidthIfNeeded()
+                }
+            }
         }
     }
 
-    private func showContextMenu(anchor button: NSStatusBarButton) {
+    private func removeGeometryObservers() {
+        if let obs = windowObserver {
+            NotificationCenter.default.removeObserver(obs)
+            windowObserver = nil
+        }
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenObserver = nil
+        }
+    }
+
+    private func reconcileCollapsedWidthIfNeeded() {
+        guard !isAdjustingLength,
+              coordinator.isCollapsed,
+              let item = toggleItem,
+              let win = item.button?.window,
+              let screen = win.screen ?? NSScreen.main else {
+            return
+        }
+
+        if let nextLength = TuckLayoutPolicy.adjustedCollapsedLength(
+            currentLength: item.length,
+            currentMinX: win.frame.minX,
+            screenFrame: screen.frame,
+            auxiliaryTopRightArea: screen.auxiliaryTopRightArea
+        ) {
+            isAdjustingLength = true
+            item.length = nextLength
+            if let button = item.button {
+                toggleView?.frame = button.bounds
+            }
+            isAdjustingLength = false
+        }
+    }
+
+    // MARK: - Native Context Menu
+
+    private func showContextMenu(with event: NSEvent) {
+        guard let view = toggleView else { return }
         let menu = buildContextMenu()
         menu.delegate = self
         coordinator.setMenuOrPopoverActive(true)
-        toggleItem?.menu = menu
-        button.performClick(nil)
-        toggleItem?.menu = nil
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
     public func menuDidClose(_ menu: NSMenu) {
@@ -240,16 +294,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         iconRoot.submenu = iconMenu
         menu.addItem(iconRoot)
 
-        // Show divider toggle
-        let dividerItem = NSMenuItem(
-            title: l10n.t("menu.show_divider"),
-            action: #selector(menuToggleDivider),
-            keyEquivalent: ""
-        )
-        dividerItem.target = self
-        dividerItem.state = settings.showDividerWhenExpanded ? .on : .off
-        menu.addItem(dividerItem)
-
         menu.addItem(.separator())
 
         // Launch at login
@@ -291,7 +335,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
-        // Live self-footprint info row
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let memStr = l10n.formatMB(coordinator.selfPhysicalFootprintBytes())
         let infoItem = NSMenuItem(
@@ -327,10 +370,6 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         coordinator.updateSettings { $0.iconStyle = style }
     }
 
-    @objc private func menuToggleDivider() {
-        coordinator.updateSettings { $0.showDividerWhenExpanded.toggle() }
-    }
-
     @objc private func menuToggleLaunchAtLogin() {
         coordinator.updateSettings { $0.launchAtLogin.toggle() }
     }
@@ -351,5 +390,80 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
     @objc private func menuQuit() {
         coordinator.quitApplication()
+    }
+}
+
+/// Custom right-aligned menu bar view that keeps the toggle glyph anchored at the right edge
+/// even when the status item expands leftward to cover and hide icons on its left.
+@MainActor
+private final class TuckToggleView: NSView {
+    var onLeftClick: (() -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
+
+    private var iconStyle: ToggleIconStyle = .infinity
+    private var isCollapsed: Bool = false
+
+    func update(style: ToggleIconStyle, isCollapsed: Bool) {
+        self.iconStyle = style
+        self.isCollapsed = isCollapsed
+        needsDisplay = true
+    }
+
+    private var iconSlotRect: NSRect {
+        let slotW = min(TuckLayoutPolicy.expandedToggleLength, bounds.width)
+        return NSRect(x: bounds.maxX - slotW, y: 0, width: slotW, height: bounds.height)
+    }
+
+    private func isPointInIconZone(_ localPoint: NSPoint) -> Bool {
+        let zoneW = min(TuckLayoutPolicy.iconHitZoneWidth, bounds.width)
+        return localPoint.x >= bounds.maxX - zoneW
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), isPointInIconZone(local) else { return nil }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInIconZone(local) else { return }
+        if event.modifierFlags.contains(.control) {
+            onRightClick?(event)
+        } else {
+            onLeftClick?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard isPointInIconZone(local) else { return }
+        onRightClick?(event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let img = TuckBarGlyph.toggleImage(style: iconStyle, isCollapsed: isCollapsed)
+        let slot = iconSlotRect
+        let imgSize = img.size
+        let drawRect = NSRect(
+            x: round(slot.midX - imgSize.width / 2.0),
+            y: round(slot.midY - imgSize.height / 2.0),
+            width: imgSize.width,
+            height: imgSize.height
+        )
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let tint: NSColor = (isDark ? NSColor.white : NSColor.labelColor)
+            .withAlphaComponent(isCollapsed ? 0.90 : 1.0)
+
+        let tinted = img.copy() as? NSImage ?? img
+        tinted.isTemplate = false
+        tinted.lockFocus()
+        tint.set()
+        NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
+        tinted.unlockFocus()
+
+        tinted.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
     }
 }

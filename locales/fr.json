@@ -30,9 +30,9 @@
 
   "guide.title": "Organisez votre barre des menus",
   "guide.subtitle": "Zéro permission système. Zéro polling en arrière-plan.",
-  "guide.step1": "1. Maintenez Commande (⌘) et glissez les icônes secondaires à gauche du repère vertical.",
-  "guide.step2": "2. Gardez vos icônes essentielles à droite de l'icône TuckBar pour les laisser visibles.",
-  "guide.step3": "3. Clic gauche sur TuckBar pour révéler ou masquer. Clic droit à tout moment pour les réglages.",
+  "guide.step1": "1. Maintenez Commande (⌘) et placez l'icône ∞ juste à droite des icônes à masquer.",
+  "guide.step2": "2. Tout ce qui est à gauche de ∞ est masqué ; tout ce qui est à droite reste visible.",
+  "guide.step3": "3. Clic gauche sur ∞ pour révéler ou masquer. Clic droit à tout moment pour les réglages.",
   "guide.order_warning": "Le séparateur est actuellement à droite de l'icône TuckBar. Glissez-le à gauche avec Commande (⌘) avant de masquer.",
   "guide.auto_collapse": "Délai de repli auto",
   "guide.icon_style": "Icône dans la barre",

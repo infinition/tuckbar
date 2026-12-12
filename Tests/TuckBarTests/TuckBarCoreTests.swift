@@ -2,34 +2,73 @@ import XCTest
 @testable import TuckBarCore
 
 final class TuckBarCoreTests: XCTestCase {
-    func testSeparatorLengthPolicy() {
-        XCTAssertEqual(
-            TuckLayoutPolicy.separatorLength(isCollapsed: true, showDividerWhenExpanded: true),
-            TuckLayoutPolicy.collapsedSeparatorLength
+    func testCollapsedLengthOnNotchedDisplay() {
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)
+
+        // Icon right edge at 1350 -> available 340 - 14 = 326
+        let len = TuckLayoutPolicy.collapsedLength(
+            itemMaxX: 1350,
+            screenFrame: screen,
+            auxiliaryTopRightArea: auxTopRight
         )
-        XCTAssertEqual(
-            TuckLayoutPolicy.separatorLength(isCollapsed: true, showDividerWhenExpanded: false),
-            TuckLayoutPolicy.collapsedSeparatorLength
+        XCTAssertEqual(len, 326)
+
+        // Never shrinks below expandedToggleLength even if very close to notch
+        let clamped = TuckLayoutPolicy.collapsedLength(
+            itemMaxX: 1020,
+            screenFrame: screen,
+            auxiliaryTopRightArea: auxTopRight
         )
-        XCTAssertEqual(
-            TuckLayoutPolicy.separatorLength(isCollapsed: false, showDividerWhenExpanded: true),
-            TuckLayoutPolicy.expandedDividerVisibleLength
-        )
-        XCTAssertEqual(
-            TuckLayoutPolicy.separatorLength(isCollapsed: false, showDividerWhenExpanded: false),
-            TuckLayoutPolicy.expandedDividerMinimalLength
-        )
+        XCTAssertEqual(clamped, TuckLayoutPolicy.expandedToggleLength)
     }
 
-    func testSelfLockoutOrderGuard() {
-        // Separator strictly left of toggle -> safe to collapse
-        XCTAssertTrue(TuckLayoutPolicy.canSafelyCollapse(separatorMinX: 980, toggleMinX: 1000))
-        // Separator dragged right of toggle -> refuse collapse so user cannot hide toggle itself
-        XCTAssertFalse(TuckLayoutPolicy.canSafelyCollapse(separatorMinX: 1024, toggleMinX: 1000))
-        // Identical X -> refuse
-        XCTAssertFalse(TuckLayoutPolicy.canSafelyCollapse(separatorMinX: 1000, toggleMinX: 1000))
-        // Unknown window coordinates (e.g. offscreen at boot) -> allow collapse
-        XCTAssertTrue(TuckLayoutPolicy.canSafelyCollapse(separatorMinX: nil, toggleMinX: nil))
+    func testCollapsedLengthOnNonNotchedExternalDisplay() {
+        let screen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let len = TuckLayoutPolicy.collapsedLength(
+            itemMaxX: 2100,
+            screenFrame: screen,
+            auxiliaryTopRightArea: nil
+        )
+        // 2100 - (0 + 380) - 14 = 1706
+        XCTAssertEqual(len, 1706)
+    }
+
+    func testAdjustedCollapsedLengthCompensatesDrift() {
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let auxTopRight = CGRect(x: 1010, y: 1131, width: 790, height: 38)
+
+        // Small jitter inside tolerance -> nil (no layout churn)
+        XCTAssertNil(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 1012,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            )
+        )
+
+        // Adjacent icon shrank so minX drifted +20 pt right -> widen by 20 pt back to notch edge
+        XCTAssertEqual(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 1030,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            ),
+            320
+        )
+
+        // Adjacent icon grew so minX drifted -18 pt into notch -> narrow by 18 pt
+        XCTAssertEqual(
+            TuckLayoutPolicy.adjustedCollapsedLength(
+                currentLength: 300,
+                currentMinX: 992,
+                screenFrame: screen,
+                auxiliaryTopRightArea: auxTopRight
+            ),
+            282
+        )
     }
 
     func testSettingsStoreRoundTripAndClamping() {
@@ -50,7 +89,6 @@ final class TuckBarCoreTests: XCTestCase {
         store.save(custom)
         XCTAssertEqual(store.load(), custom)
 
-        // Unsupported auto-collapse value clamps safely to default 10s
         let clamped = TuckBarSettings(autoCollapseSeconds: 999)
         XCTAssertEqual(clamped.autoCollapseSeconds, 10)
     }

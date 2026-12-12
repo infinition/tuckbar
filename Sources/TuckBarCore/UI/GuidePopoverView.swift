@@ -38,20 +38,7 @@ public struct GuidePopoverView: View {
                 Spacer()
             }
 
-            if coordinator.isOrderInvalid {
-                HStack(spacing: 7) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 12))
-                    Text(l10n.t("guide.order_warning"))
-                        .font(.system(size: 11))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(9)
-                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            // Mini visual diagram of divider + infinity toggle
+            // Mini visual diagram of infinity toggle
             menuBarDiagram
 
             VStack(alignment: .leading, spacing: 6) {
@@ -142,11 +129,7 @@ public struct GuidePopoverView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-
-            RoundedRectangle(cornerRadius: 1)
-                .fill(Color.primary.opacity(0.45))
-                .frame(width: 2, height: 13)
-                .padding(.horizontal, 8)
+            .padding(.trailing, 8)
 
             Image(systemName: "infinity")
                 .font(.system(size: 13, weight: .semibold))
@@ -222,10 +205,6 @@ public struct MenuBarComparisonPreview: View {
                     }
                     .font(.system(size: 12))
                     .foregroundStyle(.primary.opacity(0.75))
-
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.primary.opacity(0.45))
-                        .frame(width: 2, height: 13)
                 }
 
                 Image(systemName: "infinity")
