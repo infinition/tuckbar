@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build TuckBar.app, DMG and ZIP
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: ./scripts/build_app.sh --dmg
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: TuckBar ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ## Install on macOS (Apple Silicon, macOS 14+)
+
+            1. Download `TuckBar-${{ steps.ver.outputs.version }}-macos-arm64.dmg` (or `.zip`) and move `TuckBar.app` into `/Applications`.
+            2. Because this open-source build is ad-hoc signed without a paid Apple Developer ID, remove the macOS quarantine attribute once in Terminal:
+               ```bash
+               xattr -cr /Applications/TuckBar.app
+               ```
+            3. Open `TuckBar.app`. Hold Command and drag secondary menu bar icons to the left of the divider, then click the infinity icon to tuck them away. Zero system permissions required.
+          files: |
+            dist/TuckBar-${{ steps.ver.outputs.version }}-macos-arm64.dmg
+            dist/TuckBar-${{ steps.ver.outputs.version }}-macos-arm64.zip
+            dist/checksums-sha256.txt

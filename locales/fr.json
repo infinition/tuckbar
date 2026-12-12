@@ -1,0 +1,46 @@
+{
+  "app.name": "TuckBar",
+  "app.quit": "Quitter TuckBar",
+  "app.footprint": "TuckBar {version} ({memory})",
+
+  "action.expand": "Afficher les icônes masquées",
+  "action.collapse": "Masquer les icônes",
+
+  "tooltip.collapsed": "TuckBar : Clic gauche pour révéler les icônes (Clic droit pour le menu)",
+  "tooltip.expanded": "TuckBar : Clic gauche pour masquer les icônes (Clic droit pour le menu)",
+  "tooltip.separator": "Limite TuckBar : Maintenez Commande et glissez des icônes à gauche de ce repère",
+  "tooltip.order_warning": "TuckBar : Glissez le séparateur à gauche de l'icône principale avec Commande",
+
+  "menu.auto_collapse": "Repli automatique",
+  "menu.auto_collapse.off": "Désactivé",
+  "menu.auto_collapse.seconds": "{seconds} s",
+  "menu.collapse_at_launch": "Masquer au lancement",
+  "menu.icon_style": "Style d'icône",
+  "menu.icon_style.infinity": "Infini (∞)",
+  "menu.icon_style.chevron": "Chevron",
+  "menu.icon_style.dot": "Point minimal",
+  "menu.show_divider": "Afficher le repère une fois déplié",
+  "menu.launch_at_login": "Lancer au démarrage",
+  "menu.language": "Langue",
+  "menu.language.system": "Système",
+  "menu.language.en": "English",
+  "menu.language.fr": "Français",
+  "menu.guide": "Comment organiser les icônes...",
+  "menu.reset_positions": "Réinitialiser la position",
+
+  "guide.title": "Organisez votre barre des menus",
+  "guide.subtitle": "Zéro permission système. Zéro polling en arrière-plan.",
+  "guide.step1": "1. Maintenez Commande (⌘) et glissez les icônes secondaires à gauche du repère vertical.",
+  "guide.step2": "2. Gardez vos icônes essentielles à droite de l'icône TuckBar pour les laisser visibles.",
+  "guide.step3": "3. Clic gauche sur TuckBar pour révéler ou masquer. Clic droit à tout moment pour les réglages.",
+  "guide.order_warning": "Le séparateur est actuellement à droite de l'icône TuckBar. Glissez-le à gauche avec Commande (⌘) avant de masquer.",
+  "guide.auto_collapse": "Délai de repli auto",
+  "guide.icon_style": "Icône dans la barre",
+  "guide.launch_at_login": "Lancer au démarrage",
+  "guide.done_tuck": "Compris, masquer",
+  "guide.close": "Fermer",
+
+  "demo.collapsed_label": "Replié (par défaut)",
+  "demo.expanded_label": "Déplié (au clic)",
+  "unit.mb": "Mo"
+}
