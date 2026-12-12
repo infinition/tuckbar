@@ -446,7 +446,10 @@ private final class TuckToggleView: NSView {
     }
 
     private func isPointInIconZone(_ localPoint: NSPoint) -> Bool {
-        let zoneW = min(TuckLayoutPolicy.iconHitZoneWidth, bounds.width)
+        if !state.isCollapsed {
+            return bounds.contains(localPoint)
+        }
+        let zoneW = min(TuckLayoutPolicy.iconHitZoneWidth + 6, bounds.width)
         return localPoint.x >= bounds.maxX - zoneW
     }
 

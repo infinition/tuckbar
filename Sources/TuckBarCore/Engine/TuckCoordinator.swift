@@ -23,7 +23,6 @@ public final class TuckCoordinator: ObservableObject {
     private var autoCollapseWorkItem: DispatchWorkItem?
     private var isStarted = false
     private var isMenuOrPopoverActive = false
-    private var lastToggleTimestamp: TimeInterval = 0
 
     public init(settingsStore: SettingsStore = SettingsStore(), isDemoMode: Bool = false) {
         self.settingsStore = settingsStore
@@ -72,14 +71,8 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func toggle() {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastToggleTimestamp >= 0.25 else {
-            Self.logger.debug("Ignored rapid duplicate toggle")
-            return
-        }
-        lastToggleTimestamp = now
-
         let next = state.nextState(autoCollapseEnabled: settings.autoCollapseSeconds > 0)
+        Self.logger.info("Toggle: \(self.state.rawValue, privacy: .public) -> \(next.rawValue, privacy: .public)")
         switch next {
         case .collapsed:
             collapse()
