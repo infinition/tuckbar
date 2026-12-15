@@ -40,6 +40,7 @@ private final class DualClickNSView: NSView {
     var onHoverChange: ((Bool) -> Void)?
     var onClick: ((Bool) -> Void)?
     private var trackingArea: NSTrackingArea?
+    private var isLeftPressed = false
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -56,6 +57,15 @@ private final class DualClickNSView: NSView {
         trackingArea = area
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        nil
+    }
+
     override func mouseEntered(with event: NSEvent) {
         onHoverChange?(true)
     }
@@ -64,13 +74,26 @@ private final class DualClickNSView: NSView {
         onHoverChange?(false)
     }
 
+    override func mouseDown(with event: NSEvent) {
+        isLeftPressed = true
+    }
+
     override func mouseUp(with event: NSEvent) {
+        let wasPressed = isLeftPressed
+        isLeftPressed = false
+        guard wasPressed else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(local) else { return }
         let isRight = event.modifierFlags.contains(.control)
         onClick?(isRight)
     }
 
-    override func rightMouseUp(with event: NSEvent) {
+    override func rightMouseDown(with event: NSEvent) {
         onClick?(true)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        // Triggered on rightMouseDown so context menus open immediately.
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {

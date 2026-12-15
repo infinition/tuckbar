@@ -102,9 +102,9 @@ public final class HiddenAppsPopupController {
             backing: .buffered,
             defer: false
         )
+        panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.isOpaque = false

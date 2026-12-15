@@ -284,38 +284,92 @@ public final class MenuBarVisibilityBridge {
         }
     }
 
-    /// Waits briefly for the target app's status item to appear in the menu bar, then triggers a click on it.
+    /// Waits for Control Center to render the revealed app's status item into the visible menu bar,
+    /// verifies its frame has stabilized, then clicks it via synthetic CGEvent (with AX fallback).
     public func triggerStatusItemClick(
         bundleID: String,
         rightClick: Bool,
-        menuBarMaxY: CGFloat
+        menuBarMaxY: CGFloat,
+        baselineWindowIDs: Set<CGWindowID>
     ) async -> Bool {
-        guard hasAccessibilityAccess() else { return false }
+        guard hasAccessibilityAccess() else {
+            Self.logger.warning("Cannot click status item for \(bundleID, privacy: .public): Accessibility access missing")
+            return false
+        }
 
         let matchingPIDs = Self.matchingPIDs(for: bundleID)
-        guard !matchingPIDs.isEmpty else { return false }
-
-        // Control Center takes a short moment to expose the status item window after flipping isAllowed.
-        let maxAttempts = 14
-        for attempt in 0..<maxAttempts {
-            if let hit = await findFirstStatusItem(pids: matchingPIDs, maxY: menuBarMaxY) {
-                if attempt == 0 {
-                    // Brief settle delay when the item just appeared so its tracking area is ready.
-                    try? await Task.sleep(nanoseconds: 40_000_000)
-                }
-                let pressed = await performStatusItemAction(hit: hit, rightClick: rightClick)
-                if pressed {
-                    return true
-                }
-            }
-            try? await Task.sleep(nanoseconds: 35_000_000)
+        guard !matchingPIDs.isEmpty else {
+            Self.logger.warning("No running process found for \(bundleID, privacy: .public)")
+            return false
         }
-        return false
+
+        // Wait for Control Center / MenuBarAgent to process cfprefsd and map the icon back into the bar.
+        try? await Task.sleep(nanoseconds: 240_000_000)
+
+        guard let hit = await waitForStabilizedStatusItem(pids: matchingPIDs, maxY: menuBarMaxY) else {
+            Self.logger.warning("Timed out waiting for stabilized status item of \(bundleID, privacy: .public)")
+            return false
+        }
+
+        Self.logger.notice("Clicking status item \(bundleID, privacy: .public) rightClick=\(rightClick, privacy: .public) at (\(Int(hit.frame.midX), privacy: .public), \(Int(hit.frame.midY), privacy: .public))")
+
+        // 1. Real synthetic CGEvent click first (works for NSStatusBarButton custom actions,
+        // SwiftUI MenuBarExtra, Electron apps, and right-click context menus on macOS 27).
+        let posted = await postSyntheticClick(at: CGPoint(x: hit.frame.midX, y: hit.frame.midY), rightClick: rightClick)
+        if posted {
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            if Self.didExternalMenuOrPopoverOpen(baselineWindowIDs: baselineWindowIDs, menuBarMaxY: menuBarMaxY) {
+                return true
+            }
+        }
+
+        // 2. Fallback: Accessibility action (AXPress / AXShowMenu) for apps that handle AX directly.
+        let axSucceeded = await performAXAction(hit: hit, rightClick: rightClick)
+        if axSucceeded {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if Self.didExternalMenuOrPopoverOpen(baselineWindowIDs: baselineWindowIDs, menuBarMaxY: menuBarMaxY) {
+                return true
+            }
+        }
+
+        // 3. Final retry if the icon shifted during animation right as we clicked.
+        if let refreshed = await findFirstStatusItem(pids: matchingPIDs, maxY: menuBarMaxY),
+           abs(refreshed.frame.midX - hit.frame.midX) > 3 {
+            _ = await postSyntheticClick(at: CGPoint(x: refreshed.frame.midX, y: refreshed.frame.midY), rightClick: rightClick)
+            return true
+        }
+
+        return posted || axSucceeded
     }
 
     private struct StatusItemHit: @unchecked Sendable {
         let element: AXUIElement
         let frame: CGRect
+    }
+
+    private func waitForStabilizedStatusItem(pids: [pid_t], maxY: CGFloat) async -> StatusItemHit? {
+        var previousFrame: CGRect?
+        let maxAttempts = 18
+
+        for _ in 0..<maxAttempts {
+            if let hit = await findFirstStatusItem(pids: pids, maxY: maxY),
+               hit.frame.width >= 6,
+               hit.frame.height >= 6,
+               hit.frame.minX >= 0,
+               hit.frame.minY >= 0 {
+                if let prev = previousFrame,
+                   abs(prev.midX - hit.frame.midX) <= 2,
+                   abs(prev.midY - hit.frame.midY) <= 2 {
+                    return hit
+                }
+                previousFrame = hit.frame
+            } else {
+                previousFrame = nil
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        return await findFirstStatusItem(pids: pids, maxY: maxY)
     }
 
     private func findFirstStatusItem(pids: [pid_t], maxY: CGFloat) async -> StatusItemHit? {
@@ -353,24 +407,11 @@ public final class MenuBarVisibilityBridge {
         }
     }
 
-    private func performStatusItemAction(hit: StatusItemHit, rightClick: Bool) async -> Bool {
-        let axSucceeded: Bool = await withCheckedContinuation { continuation in
-            Self.axScanQueue.async {
-                let axAction: CFString = rightClick ? (kAXShowMenuAction as CFString) : (kAXPressAction as CFString)
-                let err = AXUIElementPerformAction(hit.element, axAction)
-                continuation.resume(returning: err == .success)
-            }
-        }
-
-        if axSucceeded {
-            return true
-        }
-
-        // Fallback to synthetic CGEvent click at the status item's center (for Electron/custom status items).
-        let center = CGPoint(x: hit.frame.midX, y: hit.frame.midY)
+    private func postSyntheticClick(at center: CGPoint, rightClick: Bool) async -> Bool {
         let downType: CGEventType = rightClick ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = rightClick ? .rightMouseUp : .leftMouseUp
         let button: CGMouseButton = rightClick ? .right : .left
+        let savedCursor = CGEvent(source: nil)?.location
 
         guard let source = CGEventSource(stateID: .hidSystemState),
               let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: button),
@@ -379,10 +420,47 @@ public final class MenuBarVisibilityBridge {
             return false
         }
 
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+
+        CGWarpMouseCursorPosition(center)
+        CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
         move.post(tap: .cghidEventTap)
+        try? await Task.sleep(nanoseconds: 30_000_000)
         down.post(tap: .cghidEventTap)
+        try? await Task.sleep(nanoseconds: 45_000_000)
         up.post(tap: .cghidEventTap)
+        try? await Task.sleep(nanoseconds: 35_000_000)
+
+        if let savedCursor {
+            CGWarpMouseCursorPosition(savedCursor)
+            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        }
         return true
+    }
+
+    private func performAXAction(hit: StatusItemHit, rightClick: Bool) async -> Bool {
+        await withCheckedContinuation { continuation in
+            Self.axScanQueue.async {
+                let axAction: CFString = rightClick ? (kAXShowMenuAction as CFString) : (kAXPressAction as CFString)
+                let err = AXUIElementPerformAction(hit.element, axAction)
+                continuation.resume(returning: err == .success)
+            }
+        }
+    }
+
+    private static func didExternalMenuOrPopoverOpen(
+        baselineWindowIDs: Set<CGWindowID>,
+        menuBarMaxY: CGFloat
+    ) -> Bool {
+        let windows = MenuBarActivityMonitor.captureOnScreenWindows()
+        return MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+            windows: windows,
+            baselineWindowIDs: baselineWindowIDs,
+            selfPID: getpid(),
+            cursorCGPoint: nil,
+            menuBarBottomCGY: menuBarMaxY
+        )
     }
 
     private static func matchingPIDs(for bundleID: String) -> [pid_t] {

@@ -294,6 +294,13 @@ public final class TuckCoordinator: ObservableObject {
 
         guard !isDemoMode else { return }
 
+        refreshPermissions()
+        guard hasAccessibilityAccess else {
+            Self.logger.warning("Popup click requires Accessibility access")
+            statusBarController?.showGuidePopover()
+            return
+        }
+
         cancelTemporaryReveal(rehide: true)
 
         let baselineBeforeReveal = Set(MenuBarActivityMonitor.captureOnScreenWindows().map(\.windowID))
@@ -307,18 +314,12 @@ public final class TuckCoordinator: ObservableObject {
             let clicked = await self.bridge.triggerStatusItemClick(
                 bundleID: bundleID,
                 rightClick: isRightClick,
-                menuBarMaxY: menuBarMaxY
+                menuBarMaxY: menuBarMaxY,
+                baselineWindowIDs: baselineBeforeReveal
             )
             guard !Task.isCancelled, self.temporarilyRevealedBundleID == bundleID else { return }
 
-            let idleDelay: TimeInterval
-            if clicked {
-                idleDelay = 1.4
-            } else {
-                // Accessibility not granted or custom item did not react: leave visible long enough
-                // for the user to click it manually, then tuck back once idle.
-                idleDelay = TimeInterval(self.settings.autoCollapseSeconds > 0 ? self.settings.autoCollapseSeconds : 6)
-            }
+            let idleDelay: TimeInterval = clicked ? 0.7 : 4.0
 
             self.tempRevealMonitor.start(
                 idleTimeout: idleDelay,
