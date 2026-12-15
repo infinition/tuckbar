@@ -298,6 +298,7 @@ public final class MenuBarVisibilityBridge {
         }
 
         let matchingPIDs = Self.matchingPIDs(for: bundleID)
+        let pidSet = Set(matchingPIDs)
         guard !matchingPIDs.isEmpty else {
             Self.logger.warning("No running process found for \(bundleID, privacy: .public)")
             return false
@@ -317,17 +318,27 @@ public final class MenuBarVisibilityBridge {
         // SwiftUI MenuBarExtra, Electron apps, and right-click context menus on macOS 27).
         let posted = await postSyntheticClick(at: CGPoint(x: hit.frame.midX, y: hit.frame.midY), rightClick: rightClick)
         if posted {
-            try? await Task.sleep(nanoseconds: 140_000_000)
-            if Self.didExternalMenuOrPopoverOpen(baselineWindowIDs: baselineWindowIDs, menuBarMaxY: menuBarMaxY) {
+            // Give Electron/AppKit apps enough time to present their popover/menu before checking.
+            try? await Task.sleep(nanoseconds: 240_000_000)
+            if Self.didExternalMenuOrPopoverOpen(
+                baselineWindowIDs: baselineWindowIDs,
+                trackedPIDs: pidSet,
+                menuBarMaxY: menuBarMaxY
+            ) || Self.isAnyPIDFrontmost(pidSet) {
                 return true
             }
         }
 
-        // 2. Fallback: Accessibility action (AXPress / AXShowMenu) for apps that handle AX directly.
+        // 2. Fallback: Accessibility action (AXPress / AXShowMenu) only if the click produced
+        // neither a new window/menu nor app activation, preventing double-click toggle-close.
         let axSucceeded = await performAXAction(hit: hit, rightClick: rightClick)
         if axSucceeded {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            if Self.didExternalMenuOrPopoverOpen(baselineWindowIDs: baselineWindowIDs, menuBarMaxY: menuBarMaxY) {
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            if Self.didExternalMenuOrPopoverOpen(
+                baselineWindowIDs: baselineWindowIDs,
+                trackedPIDs: pidSet,
+                menuBarMaxY: menuBarMaxY
+            ) || Self.isAnyPIDFrontmost(pidSet) {
                 return true
             }
         }
@@ -413,8 +424,13 @@ public final class MenuBarVisibilityBridge {
         let button: CGMouseButton = rightClick ? .right : .left
         let savedCursor = CGEvent(source: nil)?.location
 
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: button),
+        guard let source = CGEventSource(stateID: .privateState) else {
+            return false
+        }
+        // Disable Quartz's default 0.25s post-warp event suppression so down/up are never dropped.
+        source.localEventsSuppressionInterval = 0.0
+
+        guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: button),
               let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: center, mouseButton: button),
               let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: center, mouseButton: button) else {
             return false
@@ -423,18 +439,16 @@ public final class MenuBarVisibilityBridge {
         down.setIntegerValueField(.mouseEventClickState, value: 1)
         up.setIntegerValueField(.mouseEventClickState, value: 1)
 
-        CGWarpMouseCursorPosition(center)
-        CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
         move.post(tap: .cghidEventTap)
-        try? await Task.sleep(nanoseconds: 30_000_000)
+        try? await Task.sleep(nanoseconds: 35_000_000)
         down.post(tap: .cghidEventTap)
         try? await Task.sleep(nanoseconds: 45_000_000)
         up.post(tap: .cghidEventTap)
         try? await Task.sleep(nanoseconds: 35_000_000)
 
-        if let savedCursor {
-            CGWarpMouseCursorPosition(savedCursor)
-            CGAssociateMouseAndMouseCursorPosition(boolean_t(1))
+        if let savedCursor,
+           let restoreMove = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: savedCursor, mouseButton: .left) {
+            restoreMove.post(tap: .cghidEventTap)
         }
         return true
     }
@@ -451,6 +465,7 @@ public final class MenuBarVisibilityBridge {
 
     private static func didExternalMenuOrPopoverOpen(
         baselineWindowIDs: Set<CGWindowID>,
+        trackedPIDs: Set<pid_t>,
         menuBarMaxY: CGFloat
     ) -> Bool {
         let windows = MenuBarActivityMonitor.captureOnScreenWindows()
@@ -459,11 +474,19 @@ public final class MenuBarVisibilityBridge {
             baselineWindowIDs: baselineWindowIDs,
             selfPID: getpid(),
             cursorCGPoint: nil,
-            menuBarBottomCGY: menuBarMaxY
+            menuBarBottomCGY: menuBarMaxY,
+            trackedPIDs: trackedPIDs
         )
     }
 
-    private static func matchingPIDs(for bundleID: String) -> [pid_t] {
+    private static func isAnyPIDFrontmost(_ pids: Set<pid_t>) -> Bool {
+        guard let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return false
+        }
+        return pids.contains(frontPID)
+    }
+
+    public static func matchingPIDs(for bundleID: String) -> [pid_t] {
         var pids: [pid_t] = []
         for app in NSWorkspace.shared.runningApplications {
             guard let appBundleID = app.bundleIdentifier else { continue }

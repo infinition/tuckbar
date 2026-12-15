@@ -303,6 +303,7 @@ public final class TuckCoordinator: ObservableObject {
 
         cancelTemporaryReveal(rehide: true)
 
+        let targetPIDs = Set(MenuBarVisibilityBridge.matchingPIDs(for: bundleID))
         let baselineBeforeReveal = Set(MenuBarActivityMonitor.captureOnScreenWindows().map(\.windowID))
         guard bridge.temporarilyShow(bundleID: bundleID) else { return }
 
@@ -319,11 +320,12 @@ public final class TuckCoordinator: ObservableObject {
             )
             guard !Task.isCancelled, self.temporarilyRevealedBundleID == bundleID else { return }
 
-            let idleDelay: TimeInterval = clicked ? 0.7 : 4.0
+            let idleDelay: TimeInterval = clicked ? 1.5 : 4.0
 
             self.tempRevealMonitor.start(
                 idleTimeout: idleDelay,
                 baselineWindowIDs: baselineBeforeReveal,
+                trackedPIDs: targetPIDs,
                 popupFrameProvider: { [weak self] in self?.statusBarController?.popupPanelFrame },
                 isOwnUIActive: { [weak self] in self?.isMenuOrPopoverActive ?? false },
                 onIdleTimeout: { [weak self] in

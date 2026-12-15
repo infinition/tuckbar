@@ -265,6 +265,21 @@ final class TuckBarCoreTests: XCTestCase {
             )
         )
 
+        // Newly opened layer-0 menu bar popover (e.g. Google Drive / Electron) blocks auto-collapse even when cursor is elsewhere
+        let withLayerZeroPopover = persistentWindows + [
+            OnScreenWindowSnapshot(windowID: 503, ownerPID: 848, ownerName: "Google Drive", layer: 0, bounds: CGRect(x: 1050, y: 40, width: 380, height: 520), alpha: 1)
+        ]
+        XCTAssertTrue(
+            MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+                windows: withLayerZeroPopover,
+                baselineWindowIDs: baseline,
+                selfPID: selfPID,
+                cursorCGPoint: CGPoint(x: 200, y: 500),
+                menuBarBottomCGY: 38,
+                trackedPIDs: [848]
+            )
+        )
+
         // TuckBar's own windows are ignored here
         let ownWindow = persistentWindows + [
             OnScreenWindowSnapshot(windowID: 502, ownerPID: selfPID, ownerName: "TuckBar", layer: 101, bounds: CGRect(x: 1300, y: 38, width: 200, height: 200), alpha: 1)

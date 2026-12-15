@@ -68,12 +68,16 @@ public enum MenuBarActivityPolicy {
 
     /// Detects whether any external menu bar context menu (`NSMenu`) or newly opened popover/panel is visible.
     /// Baseline window IDs filter out persistent floating widgets (notch utilities, HUDs, etc.).
+    /// When `trackedPIDs` is non-empty (e.g. an app just clicked from the popup), any newly opened
+    /// menu-bar-anchored popover window of that app (including `layer == 0` Electron/AppKit panels)
+    /// keeps the app visible until dismissed.
     public static func hasActiveExternalMenuOrPopover(
         windows: [OnScreenWindowSnapshot],
         baselineWindowIDs: Set<CGWindowID>,
         selfPID: pid_t,
         cursorCGPoint: CGPoint?,
-        menuBarBottomCGY: CGFloat
+        menuBarBottomCGY: CGFloat,
+        trackedPIDs: Set<pid_t> = []
     ) -> Bool {
         let popupMenuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
 
@@ -99,6 +103,9 @@ public enum MenuBarActivityPolicy {
             // 2. Newly opened menu bar popovers / MenuBarExtra(.window) / NSPanel (floating / status / modal layers)
             if isNewWindow && window.layer >= 3 {
                 guard window.bounds.width >= 36 && window.bounds.height >= 28 else { continue }
+                if trackedPIDs.contains(window.ownerPID) {
+                    return true
+                }
                 if window.bounds.minY <= menuBarBottomCGY + 90 {
                     return true
                 }
@@ -108,10 +115,19 @@ public enum MenuBarActivityPolicy {
                 continue
             }
 
-            // 3. Newly opened normal-level menu bar dropdowns when hovered
-            if isNewWindow && window.layer >= 0 && window.bounds.minY <= menuBarBottomCGY + 48 {
-                if window.bounds.width >= 60 && window.bounds.width <= 900 &&
-                    window.bounds.height >= 40 && window.bounds.height <= 900,
+            // 3. Newly opened normal-level (layer 0) menu bar popovers (e.g. Google Drive, Electron, custom AppKit panels)
+            if isNewWindow && window.layer >= 0 {
+                let isPopoverSized = window.bounds.width >= 60 && window.bounds.width <= 900 &&
+                    window.bounds.height >= 40 && window.bounds.height <= 950
+                let isNearMenuBar = window.bounds.minY <= menuBarBottomCGY + 90
+
+                if trackedPIDs.contains(window.ownerPID) && isPopoverSized && isNearMenuBar {
+                    return true
+                }
+                if isPopoverSized && window.bounds.minY <= menuBarBottomCGY + 56 && window.bounds.width <= 760 {
+                    return true
+                }
+                if isPopoverSized && isNearMenuBar,
                    let cursor = cursorCGPoint,
                    window.bounds.insetBy(dx: -6, dy: -6).contains(cursor) {
                     return true
@@ -128,6 +144,7 @@ public enum MenuBarActivityPolicy {
 public final class MenuBarActivityMonitor {
     private var timer: Timer?
     private var baselineWindowIDs: Set<CGWindowID> = []
+    private var trackedPIDs: Set<pid_t> = []
     private var lastActiveUptime: TimeInterval = 0
     private var idleTimeout: TimeInterval = 10
     private var popupFrameProvider: (() -> CGRect?)?
@@ -143,6 +160,7 @@ public final class MenuBarActivityMonitor {
     public func start(
         idleTimeout: TimeInterval,
         baselineWindowIDs: Set<CGWindowID>? = nil,
+        trackedPIDs: Set<pid_t> = [],
         popupFrameProvider: @escaping () -> CGRect?,
         isOwnUIActive: @escaping () -> Bool,
         onIdleTimeout: @escaping () -> Void
@@ -151,6 +169,7 @@ public final class MenuBarActivityMonitor {
         guard idleTimeout > 0 else { return }
 
         self.idleTimeout = idleTimeout
+        self.trackedPIDs = trackedPIDs
         self.popupFrameProvider = popupFrameProvider
         self.isOwnUIActive = isOwnUIActive
         self.onIdleTimeout = onIdleTimeout
@@ -182,6 +201,7 @@ public final class MenuBarActivityMonitor {
         isOwnUIActive = nil
         onIdleTimeout = nil
         baselineWindowIDs.removeAll()
+        trackedPIDs.removeAll()
     }
 
     private func tick() {
@@ -226,7 +246,8 @@ public final class MenuBarActivityMonitor {
             baselineWindowIDs: baselineWindowIDs,
             selfPID: getpid(),
             cursorCGPoint: cursorCG,
-            menuBarBottomCGY: max(38, maxBarHeight)
+            menuBarBottomCGY: max(38, maxBarHeight),
+            trackedPIDs: trackedPIDs
         ) {
             return true
         }
