@@ -598,11 +598,13 @@ public final class TuckCoordinator: ObservableObject {
     public func updateSettings(_ mutate: (inout TuckBarSettings) -> Void) {
         var next = settings
         mutate(&next)
+        next.popupIconSize = TuckBarSettings.clampedPopupIconSize(next.popupIconSize)
 
         let languageChanged = next.language != settings.language
         let loginChanged = next.launchAtLogin != settings.launchAtLogin
         let autoChanged = next.autoCollapseSeconds != settings.autoCollapseSeconds
         let revealStyleChanged = next.revealStyle != settings.revealStyle
+        let popupIconSizeChanged = next.popupIconSize != settings.popupIconSize
         let glassChanged = next.useGlassEffect != settings.useGlassEffect
         let badgeChanged = next.showNotificationBadge != settings.showNotificationBadge
 
@@ -623,7 +625,7 @@ public final class TuckCoordinator: ObservableObject {
         }
         if revealStyleChanged && next.revealStyle == .inline {
             dismissHiddenAppsPopup()
-        } else if (revealStyleChanged || glassChanged || badgeChanged) && isPopupVisible && next.revealStyle != .inline {
+        } else if (revealStyleChanged || popupIconSizeChanged || glassChanged || badgeChanged) && isPopupVisible && next.revealStyle != .inline {
             statusBarController?.showHiddenAppsPopup(style: next.revealStyle)
         }
 

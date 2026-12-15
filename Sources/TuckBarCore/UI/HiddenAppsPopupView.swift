@@ -20,12 +20,19 @@ public enum PopupDragEvent {
     case ended(item: HiddenAppItem, isOutsidePopup: Bool)
 }
 
+public enum PopupHoverEvent: Equatable, Sendable {
+    case entered(bundleID: String, label: String, anchorRect: CGRect)
+    case exited(bundleID: String)
+}
+
 /// AppKit hit view layered over a SwiftUI item to cleanly support left-click, right-click,
-/// native tooltips, and drag-out-to-unhide gestures inside a non-activating panel.
+/// hover tooltips, and drag-out-to-unhide gestures inside a non-activating panel.
 private struct DualClickSurface: NSViewRepresentable {
     let item: HiddenAppItem
-    let tooltip: String
+    let nativeToolTip: String?
+    let tooltipLabel: String
     let onHoverChange: (Bool) -> Void
+    let onHoverEvent: ((PopupHoverEvent) -> Void)?
     let onDraggingChange: (Bool) -> Void
     let onClick: (_ isRightClick: Bool) -> Void
     let onDragEvent: (PopupDragEvent) -> Void
@@ -33,8 +40,10 @@ private struct DualClickSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> DualClickNSView {
         let view = DualClickNSView()
         view.item = item
-        view.toolTip = tooltip
+        view.toolTip = nativeToolTip
+        view.tooltipLabel = tooltipLabel
         view.onHoverChange = onHoverChange
+        view.onHoverEvent = onHoverEvent
         view.onDraggingChange = onDraggingChange
         view.onClick = onClick
         view.onDragEvent = onDragEvent
@@ -43,8 +52,10 @@ private struct DualClickSurface: NSViewRepresentable {
 
     func updateNSView(_ nsView: DualClickNSView, context: Context) {
         nsView.item = item
-        nsView.toolTip = tooltip
+        nsView.toolTip = nativeToolTip
+        nsView.tooltipLabel = tooltipLabel
         nsView.onHoverChange = onHoverChange
+        nsView.onHoverEvent = onHoverEvent
         nsView.onDraggingChange = onDraggingChange
         nsView.onClick = onClick
         nsView.onDragEvent = onDragEvent
@@ -55,7 +66,9 @@ private final class DualClickNSView: NSView {
     private static let dragThreshold: CGFloat = 10
 
     var item: HiddenAppItem?
+    var tooltipLabel: String = ""
     var onHoverChange: ((Bool) -> Void)?
+    var onHoverEvent: ((PopupHoverEvent) -> Void)?
     var onDraggingChange: ((Bool) -> Void)?
     var onClick: ((Bool) -> Void)?
     var onDragEvent: ((PopupDragEvent) -> Void)?
@@ -64,6 +77,13 @@ private final class DualClickNSView: NSView {
     private var isLeftPressed = false
     private var isDragging = false
     private var mouseDownScreenPoint: CGPoint = .zero
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, let item {
+            onHoverEvent?(.exited(bundleID: item.bundleID))
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -91,16 +111,27 @@ private final class DualClickNSView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         onHoverChange?(true)
+        if let item, let window {
+            let rectInWindow = convert(bounds, to: nil)
+            let screenRect = window.convertToScreen(rectInWindow)
+            onHoverEvent?(.entered(bundleID: item.bundleID, label: tooltipLabel, anchorRect: screenRect))
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         onHoverChange?(false)
+        if let item {
+            onHoverEvent?(.exited(bundleID: item.bundleID))
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         isLeftPressed = true
         isDragging = false
         mouseDownScreenPoint = NSEvent.mouseLocation
+        if let item {
+            onHoverEvent?(.exited(bundleID: item.bundleID))
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -146,6 +177,9 @@ private final class DualClickNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if let item {
+            onHoverEvent?(.exited(bundleID: item.bundleID))
+        }
         onClick?(true)
     }
 
@@ -166,28 +200,39 @@ private final class DualClickNSView: NSView {
 /// Thaw-style horizontal floating popup bar displaying tucked app icons.
 public struct HiddenAppsPopupBarView: View {
     let items: [HiddenAppItem]
+    let iconSize: CGFloat
     let showBadges: Bool
     let maxBarWidth: CGFloat
     let onSelectApp: (_ bundleID: String, _ isRightClick: Bool) -> Void
     let onExpandInline: () -> Void
     let onDragEvent: (PopupDragEvent) -> Void
+    let onHoverEvent: (PopupHoverEvent) -> Void
     @ObservedObject var l10n: L10n = .shared
 
     public init(
         items: [HiddenAppItem],
+        iconSize: CGFloat = CGFloat(TuckBarSettings.defaultPopupIconSize),
         showBadges: Bool,
         maxBarWidth: CGFloat = 540,
         onSelectApp: @escaping (_ bundleID: String, _ isRightClick: Bool) -> Void,
         onExpandInline: @escaping () -> Void,
-        onDragEvent: @escaping (PopupDragEvent) -> Void = { _ in }
+        onDragEvent: @escaping (PopupDragEvent) -> Void = { _ in },
+        onHoverEvent: @escaping (PopupHoverEvent) -> Void = { _ in }
     ) {
         self.items = items
+        self.iconSize = iconSize
         self.showBadges = showBadges
         self.maxBarWidth = maxBarWidth
         self.onSelectApp = onSelectApp
         self.onExpandInline = onExpandInline
         self.onDragEvent = onDragEvent
+        self.onHoverEvent = onHoverEvent
     }
+
+    private var cellWidth: CGFloat { iconSize + 10 }
+    private var cellHeight: CGFloat { iconSize + 8 }
+    private var itemSpacing: CGFloat { max(3, round(iconSize * 0.15)) }
+    private var barHeight: CGFloat { cellHeight + 10 }
 
     public var body: some View {
         HStack(spacing: 4) {
@@ -197,16 +242,20 @@ public struct HiddenAppsPopupBarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
             } else {
-                let rowContent = HStack(spacing: 3) {
+                let rowContent = HStack(spacing: itemSpacing) {
                     ForEach(items) { item in
                         PopupBarIconCell(
                             item: item,
+                            iconSize: iconSize,
+                            cellWidth: cellWidth,
+                            cellHeight: cellHeight,
                             showBadge: showBadges,
                             tooltip: tooltipText(for: item),
                             onSelect: { isRight in
                                 onSelectApp(item.bundleID, isRight)
                             },
-                            onDragEvent: onDragEvent
+                            onDragEvent: onDragEvent,
+                            onHoverEvent: onHoverEvent
                         )
                     }
                 }
@@ -223,11 +272,11 @@ public struct HiddenAppsPopupBarView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .frame(height: 38)
+        .frame(height: barHeight)
     }
 
     private var estimatedContentWidth: CGFloat {
-        CGFloat(items.count) * 33 + 16
+        CGFloat(items.count) * (cellWidth + itemSpacing) + 16
     }
 
     private func tooltipText(for item: HiddenAppItem) -> String {
@@ -240,10 +289,14 @@ public struct HiddenAppsPopupBarView: View {
 
 private struct PopupBarIconCell: View {
     let item: HiddenAppItem
+    let iconSize: CGFloat
+    let cellWidth: CGFloat
+    let cellHeight: CGFloat
     let showBadge: Bool
     let tooltip: String
     let onSelect: (_ isRightClick: Bool) -> Void
     let onDragEvent: (PopupDragEvent) -> Void
+    let onHoverEvent: (PopupHoverEvent) -> Void
 
     @State private var isHovered = false
     @State private var isBeingDragged = false
@@ -254,10 +307,10 @@ private struct PopupBarIconCell: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 20, height: 20)
-                .frame(width: 30, height: 28)
+                .frame(width: iconSize, height: iconSize)
+                .frame(width: cellWidth, height: cellHeight)
                 .background(
-                    RoundedRectangle(cornerRadius: 7)
+                    RoundedRectangle(cornerRadius: max(6, round(cellHeight * 0.25)))
                         .fill(isHovered ? Color.primary.opacity(0.14) : Color.clear)
                 )
 
@@ -270,12 +323,14 @@ private struct PopupBarIconCell: View {
         .overlay(
             DualClickSurface(
                 item: item,
-                tooltip: tooltip,
+                nativeToolTip: nil,
+                tooltipLabel: tooltip,
                 onHoverChange: { hovered in
                     withAnimation(.easeOut(duration: 0.10)) {
                         isHovered = hovered
                     }
                 },
+                onHoverEvent: onHoverEvent,
                 onDraggingChange: { dragging in
                     withAnimation(.easeOut(duration: 0.12)) {
                         isBeingDragged = dragging
@@ -292,6 +347,7 @@ private struct PopupBarIconCell: View {
 /// Vertical floating popup list displaying each tucked app with its icon, name, and optional badge.
 public struct HiddenAppsPopupListView: View {
     let items: [HiddenAppItem]
+    let iconSize: CGFloat
     let showBadges: Bool
     let onSelectApp: (_ bundleID: String, _ isRightClick: Bool) -> Void
     let onExpandInline: () -> Void
@@ -300,17 +356,24 @@ public struct HiddenAppsPopupListView: View {
 
     public init(
         items: [HiddenAppItem],
+        iconSize: CGFloat = CGFloat(TuckBarSettings.defaultPopupIconSize),
         showBadges: Bool,
         onSelectApp: @escaping (_ bundleID: String, _ isRightClick: Bool) -> Void,
         onExpandInline: @escaping () -> Void,
         onDragEvent: @escaping (PopupDragEvent) -> Void = { _ in }
     ) {
         self.items = items
+        self.iconSize = iconSize
         self.showBadges = showBadges
         self.onSelectApp = onSelectApp
         self.onExpandInline = onExpandInline
         self.onDragEvent = onDragEvent
     }
+
+    private var listWidth: CGFloat { max(248, 228 + iconSize) }
+    private var rowVerticalPadding: CGFloat { min(8, max(4, round(iconSize * 0.28))) }
+    private var estimatedRowHeight: CGFloat { max(iconSize, 18) + rowVerticalPadding * 2 + 2 }
+    private var maxListHeight: CGFloat { 360 }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -354,6 +417,8 @@ public struct HiddenAppsPopupListView: View {
                     ForEach(items) { item in
                         PopupListRowCell(
                             item: item,
+                            iconSize: iconSize,
+                            rowVerticalPadding: rowVerticalPadding,
                             showBadge: showBadges,
                             tooltip: tooltipText(for: item),
                             onSelect: { isRight in
@@ -364,18 +429,18 @@ public struct HiddenAppsPopupListView: View {
                     }
                 }
 
-                if items.count > 9 {
+                if CGFloat(items.count) * estimatedRowHeight > maxListHeight {
                     ScrollView(.vertical, showsIndicators: true) {
                         listContent
                     }
-                    .frame(maxHeight: 300)
+                    .frame(maxHeight: maxListHeight)
                 } else {
                     listContent
                 }
             }
         }
         .padding(8)
-        .frame(width: 248)
+        .frame(width: listWidth)
     }
 
     private func tooltipText(for item: HiddenAppItem) -> String {
@@ -388,6 +453,8 @@ public struct HiddenAppsPopupListView: View {
 
 private struct PopupListRowCell: View {
     let item: HiddenAppItem
+    let iconSize: CGFloat
+    let rowVerticalPadding: CGFloat
     let showBadge: Bool
     let tooltip: String
     let onSelect: (_ isRightClick: Bool) -> Void
@@ -396,16 +463,24 @@ private struct PopupListRowCell: View {
     @State private var isHovered = false
     @State private var isBeingDragged = false
 
+    private var labelFontSize: CGFloat {
+        min(16, max(11.5, 11 + iconSize * 0.08))
+    }
+
+    private var rowSpacing: CGFloat {
+        min(12, max(8, round(iconSize * 0.42)))
+    }
+
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: rowSpacing) {
             Image(nsImage: MenuBarVisibilityBridge.appIcon(for: item.bundleID))
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 19, height: 19)
+                .frame(width: iconSize, height: iconSize)
 
             Text(item.displayName)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: labelFontSize, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(.primary)
@@ -417,7 +492,7 @@ private struct PopupListRowCell: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, rowVerticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 7)
@@ -427,12 +502,14 @@ private struct PopupListRowCell: View {
         .overlay(
             DualClickSurface(
                 item: item,
-                tooltip: tooltip,
+                nativeToolTip: tooltip,
+                tooltipLabel: tooltip,
                 onHoverChange: { hovered in
                     withAnimation(.easeOut(duration: 0.10)) {
                         isHovered = hovered
                     }
                 },
+                onHoverEvent: nil,
                 onDraggingChange: { dragging in
                     withAnimation(.easeOut(duration: 0.12)) {
                         isBeingDragged = dragging
@@ -446,9 +523,25 @@ private struct PopupListRowCell: View {
     }
 }
 
+/// Floating hover tooltip shown below the popup bar with the hovered app name.
+struct PopupBarTooltipView: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+    }
+}
+
 /// Floating drag ghost shown under the cursor when pulling an app out of the popup.
 struct PopupDragPreviewView: View {
     let item: HiddenAppItem
+    let iconSize: CGFloat
     let isOutsidePopup: Bool
     @ObservedObject var l10n: L10n = .shared
 
@@ -458,7 +551,7 @@ struct PopupDragPreviewView: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 20, height: 20)
+                .frame(width: iconSize, height: iconSize)
 
             if isOutsidePopup {
                 Image(systemName: "arrow.up.right.circle.fill")

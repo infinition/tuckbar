@@ -164,6 +164,7 @@ final class TuckBarCoreTests: XCTestCase {
             collapseAtLaunch: false,
             iconStyle: .chevron,
             revealStyle: .popupList,
+            popupIconSize: 28,
             useGlassEffect: false,
             showNotificationBadge: true,
             showDividerWhenExpanded: false,
@@ -176,7 +177,7 @@ final class TuckBarCoreTests: XCTestCase {
         store.save(custom)
         XCTAssertEqual(store.load(), custom)
 
-        // Legacy v1.0 JSON without pinned/excluded/popup/glass/badge fields must decode cleanly
+        // Legacy v1.0 JSON without pinned/excluded/popup/glass/badge/iconSize fields must decode cleanly
         let legacyJSON = """
         {"autoCollapseSeconds":5,"collapseAtLaunch":true,"iconStyle":"dot","showDividerWhenExpanded":true,"launchAtLogin":true,"language":"system","hasCompletedOnboarding":true}
         """.data(using: .utf8)!
@@ -184,13 +185,18 @@ final class TuckBarCoreTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.autoCollapseSeconds, 5)
         XCTAssertEqual(decodedLegacy.iconStyle, .dot)
         XCTAssertEqual(decodedLegacy.revealStyle, .inline)
+        XCTAssertEqual(decodedLegacy.popupIconSize, TuckBarSettings.defaultPopupIconSize)
         XCTAssertEqual(decodedLegacy.useGlassEffect, true)
         XCTAssertEqual(decodedLegacy.showNotificationBadge, false)
         XCTAssertTrue(decodedLegacy.pinnedHiddenBundleIDs.isEmpty)
         XCTAssertTrue(decodedLegacy.excludedBundleIDs.isEmpty)
 
-        let clamped = TuckBarSettings(autoCollapseSeconds: 999)
+        let clamped = TuckBarSettings(autoCollapseSeconds: 999, popupIconSize: 99)
         XCTAssertEqual(clamped.autoCollapseSeconds, 10)
+        XCTAssertEqual(clamped.popupIconSize, TuckBarSettings.maxPopupIconSize)
+
+        let clampedLow = TuckBarSettings(popupIconSize: 4)
+        XCTAssertEqual(clampedLow.popupIconSize, TuckBarSettings.minPopupIconSize)
     }
 
     func testMenuBarHoverDetectionMultiMonitor() {
@@ -324,6 +330,50 @@ final class TuckBarCoreTests: XCTestCase {
             screenVisibleFrame: visible
         )
         XCTAssertEqual(leftEdge.x, 10)
+    }
+
+    @MainActor
+    func testPopupBarTooltipOriginClamping() {
+        let visible = CGRect(x: 0, y: 40, width: 1440, height: 835)
+        let panelFrame = CGRect(x: 900, y: 830, width: 240, height: 38)
+        let tooltipSize = CGSize(width: 100, height: 26)
+
+        // Centered beneath hovered icon cell and below the popup bar
+        let centered = HiddenAppsPopupController.computeTooltipOrigin(
+            anchorRect: CGRect(x: 960, y: 835, width: 30, height: 28),
+            panelFrame: panelFrame,
+            tooltipSize: tooltipSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(centered.x, 925)
+        XCTAssertEqual(centered.y, 798)
+
+        // Clamped near right screen edge
+        let rightEdge = HiddenAppsPopupController.computeTooltipOrigin(
+            anchorRect: CGRect(x: 1410, y: 835, width: 30, height: 28),
+            panelFrame: CGRect(x: 1200, y: 830, width: 230, height: 38),
+            tooltipSize: tooltipSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(rightEdge.x, 1330)
+
+        // Clamped near left screen edge
+        let leftEdge = HiddenAppsPopupController.computeTooltipOrigin(
+            anchorRect: CGRect(x: 10, y: 835, width: 30, height: 28),
+            panelFrame: CGRect(x: 10, y: 830, width: 230, height: 38),
+            tooltipSize: tooltipSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(leftEdge.x, 10)
+
+        // Falls back above panel when there is no space below
+        let nearBottom = HiddenAppsPopupController.computeTooltipOrigin(
+            anchorRect: CGRect(x: 500, y: 46, width: 30, height: 28),
+            panelFrame: CGRect(x: 420, y: 44, width: 200, height: 38),
+            tooltipSize: tooltipSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(nearBottom.y, 88)
     }
 
     func testNotificationBadgeMatching() {

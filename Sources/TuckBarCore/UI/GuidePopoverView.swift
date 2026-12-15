@@ -69,6 +69,23 @@ public struct GuidePopoverView: View {
                     .frame(width: 176)
                 }
 
+                HStack(spacing: 8) {
+                    Text(l10n.t("guide.popup_icon_size"))
+                        .font(.system(size: 11.5))
+                    Spacer(minLength: 6)
+                    Slider(
+                        value: popupIconSizeBinding,
+                        in: Double(TuckBarSettings.minPopupIconSize)...Double(TuckBarSettings.maxPopupIconSize),
+                        step: 1
+                    )
+                    .controlSize(.small)
+                    .frame(width: 112)
+                    Text(l10n.t("unit.pt", ["value": "\(coordinator.settings.popupIconSize)"]))
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                }
+
                 HStack {
                     Text(l10n.t("guide.icon_style"))
                         .font(.system(size: 11.5))
@@ -284,6 +301,18 @@ public struct GuidePopoverView: View {
         .padding(.vertical, 7)
         .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+    }
+
+    private var popupIconSizeBinding: Binding<Double> {
+        Binding(
+            get: { Double(coordinator.settings.popupIconSize) },
+            set: { newVal in
+                let rounded = Int(newVal.rounded())
+                if rounded != coordinator.settings.popupIconSize {
+                    coordinator.updateSettings { $0.popupIconSize = rounded }
+                }
+            }
+        )
     }
 
     private func binding<T>(_ keyPath: WritableKeyPath<TuckBarSettings, T>) -> Binding<T> {

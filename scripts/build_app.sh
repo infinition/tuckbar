@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="TuckBar"
 BUNDLE_ID="com.infinition.TuckBar"
-VERSION="${VERSION:-1.2.0}"
+VERSION="${VERSION:-1.3.0}"
 DIST_DIR="$ROOT_DIR/dist"
 DIST_APP="$DIST_DIR/${APP_NAME}.app"
 INSTALL_APP="/Applications/${APP_NAME}.app"

@@ -20,6 +20,7 @@
   "menu.reveal_style.inline": "Menu bar (classic)",
   "menu.reveal_style.popupBar": "Popup bar (Thaw style)",
   "menu.reveal_style.popupList": "Popup list (Icon and name)",
+  "menu.popup_icon_size": "Popup icon size",
   "menu.glass_effect": "macOS Liquid Glass",
   "menu.notification_badge": "Notification badge on icon",
   "menu.auto_collapse": "Auto-tuck after",
@@ -59,6 +60,7 @@
   "guide.auto_collapse": "Auto-tuck delay",
   "guide.icon_style": "Menu bar icon",
   "guide.reveal_style": "Display mode",
+  "guide.popup_icon_size": "Popup icon size",
   "guide.glass_effect": "macOS Liquid Glass",
   "guide.notification_badge": "Notification badge",
   "guide.launch_at_login": "Launch at login",
@@ -73,5 +75,6 @@
 
   "demo.collapsed_label": "Collapsed (Default)",
   "demo.expanded_label": "Expanded (On Click)",
-  "unit.mb": "MB"
+  "unit.mb": "MB",
+  "unit.pt": "{value} pt"
 }

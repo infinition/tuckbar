@@ -20,6 +20,7 @@
   "menu.reveal_style.inline": "Barre des menus (classique)",
   "menu.reveal_style.popupBar": "Barre popup (style Thaw)",
   "menu.reveal_style.popupList": "Liste popup (icône et nom)",
+  "menu.popup_icon_size": "Taille des icônes popup",
   "menu.glass_effect": "Mode Glass macOS",
   "menu.notification_badge": "Badge de notification sur l'icône",
   "menu.auto_collapse": "Repli automatique",
@@ -59,6 +60,7 @@
   "guide.auto_collapse": "Délai de repli auto",
   "guide.icon_style": "Icône dans la barre",
   "guide.reveal_style": "Mode d'affichage",
+  "guide.popup_icon_size": "Taille des icônes popup",
   "guide.glass_effect": "Mode Glass macOS",
   "guide.notification_badge": "Badge de notification",
   "guide.launch_at_login": "Lancer au démarrage",
@@ -73,5 +75,6 @@
 
   "demo.collapsed_label": "Replié (par défaut)",
   "demo.expanded_label": "Déplié (au clic)",
-  "unit.mb": "Mo"
+  "unit.mb": "Mo",
+  "unit.pt": "{value} pt"
 }

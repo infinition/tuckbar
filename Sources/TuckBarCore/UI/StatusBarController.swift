@@ -16,6 +16,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     private var toggleItem: NSStatusItem?
     private var guidePopover: NSPopover?
     private var badgeDotLayer: CALayer?
+    private weak var menuIconSizeValueLabel: NSTextField?
 
     public init(coordinator: TuckCoordinator) {
         self.coordinator = coordinator
@@ -130,6 +131,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         popupController.show(
             style: style,
             items: items,
+            iconSize: CGFloat(settings.popupIconSize),
             useGlass: settings.useGlassEffect,
             showBadges: settings.showNotificationBadge,
             anchorButton: button,
@@ -342,6 +344,13 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         revealRoot.submenu = revealMenu
         menu.addItem(revealRoot)
 
+        // Popup icon size slider submenu (applies to both popup bar and popup list)
+        let iconSizeMenu = NSMenu()
+        iconSizeMenu.addItem(makeIconSizeSliderMenuItem(currentSize: settings.popupIconSize))
+        let iconSizeRoot = NSMenuItem(title: l10n.t("menu.popup_icon_size"), action: nil, keyEquivalent: "")
+        iconSizeRoot.submenu = iconSizeMenu
+        menu.addItem(iconSizeRoot)
+
         // macOS Liquid Glass toggle (when available on macOS 26+)
         if GlassEffectSupport.isAvailable {
             let glassItem = NSMenuItem(
@@ -450,7 +459,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
         let memStr = l10n.formatMB(coordinator.selfPhysicalFootprintBytes())
         let infoItem = NSMenuItem(
             title: l10n.t("app.footprint", ["version": version, "memory": memStr]),
@@ -478,6 +487,53 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     @objc private func menuToggleApp(_ sender: NSMenuItem) {
         guard let bundleID = sender.representedObject as? String else { return }
         coordinator.toggleAppVisibilitySelection(bundleID)
+    }
+
+    private func makeIconSizeSliderMenuItem(currentSize: Int) -> NSMenuItem {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 214, height: 30))
+
+        let slider = NSSlider(
+            value: Double(currentSize),
+            minValue: Double(TuckBarSettings.minPopupIconSize),
+            maxValue: Double(TuckBarSettings.maxPopupIconSize),
+            target: self,
+            action: #selector(menuIconSizeSliderChanged(_:))
+        )
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.translatesAutoresizingMaskIntoConstraints = false
+
+        let valueLabel = NSTextField(
+            labelWithString: L10n.shared.t("unit.pt", ["value": "\(currentSize)"])
+        )
+        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        valueLabel.textColor = .secondaryLabelColor
+        valueLabel.alignment = .right
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        self.menuIconSizeValueLabel = valueLabel
+
+        container.addSubview(slider)
+        container.addSubview(valueLabel)
+        NSLayoutConstraint.activate([
+            slider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            slider.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            slider.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -8),
+            valueLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            valueLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            valueLabel.widthAnchor.constraint(equalToConstant: 38)
+        ])
+
+        let item = NSMenuItem()
+        item.view = container
+        return item
+    }
+
+    @objc private func menuIconSizeSliderChanged(_ sender: NSSlider) {
+        let newSize = TuckBarSettings.clampedPopupIconSize(Int(sender.doubleValue.rounded()))
+        menuIconSizeValueLabel?.stringValue = L10n.shared.t("unit.pt", ["value": "\(newSize)"])
+        if newSize != coordinator.settings.popupIconSize {
+            coordinator.updateSettings { $0.popupIconSize = newSize }
+        }
     }
 
     @objc private func menuSelectRevealStyle(_ sender: NSMenuItem) {

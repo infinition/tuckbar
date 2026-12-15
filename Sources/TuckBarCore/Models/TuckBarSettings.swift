@@ -17,6 +17,7 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
     public var collapseAtLaunch: Bool
     public var iconStyle: ToggleIconStyle
     public var revealStyle: RevealStyle
+    public var popupIconSize: Int
     public var useGlassEffect: Bool
     public var showNotificationBadge: Bool
     public var showDividerWhenExpanded: Bool
@@ -27,12 +28,20 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
     public var excludedBundleIDs: [String]
 
     public static let allowedAutoCollapseSeconds = [0, 5, 10, 15, 30]
+    public static let minPopupIconSize = 14
+    public static let maxPopupIconSize = 36
+    public static let defaultPopupIconSize = 20
+
+    public static func clampedPopupIconSize(_ value: Int) -> Int {
+        min(max(value, minPopupIconSize), maxPopupIconSize)
+    }
 
     public init(
         autoCollapseSeconds: Int = 10,
         collapseAtLaunch: Bool = true,
         iconStyle: ToggleIconStyle = .infinity,
         revealStyle: RevealStyle = .inline,
+        popupIconSize: Int = defaultPopupIconSize,
         useGlassEffect: Bool = true,
         showNotificationBadge: Bool = false,
         showDividerWhenExpanded: Bool = true,
@@ -47,6 +56,7 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         self.collapseAtLaunch = collapseAtLaunch
         self.iconStyle = iconStyle
         self.revealStyle = revealStyle
+        self.popupIconSize = Self.clampedPopupIconSize(popupIconSize)
         self.useGlassEffect = useGlassEffect
         self.showNotificationBadge = showNotificationBadge
         self.showDividerWhenExpanded = showDividerWhenExpanded
@@ -62,6 +72,7 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         case collapseAtLaunch
         case iconStyle
         case revealStyle
+        case popupIconSize
         case useGlassEffect
         case showNotificationBadge
         case showDividerWhenExpanded
@@ -79,6 +90,8 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         self.collapseAtLaunch = try c.decodeIfPresent(Bool.self, forKey: .collapseAtLaunch) ?? true
         self.iconStyle = try c.decodeIfPresent(ToggleIconStyle.self, forKey: .iconStyle) ?? .infinity
         self.revealStyle = try c.decodeIfPresent(RevealStyle.self, forKey: .revealStyle) ?? .inline
+        let rawIconSize = try c.decodeIfPresent(Int.self, forKey: .popupIconSize) ?? Self.defaultPopupIconSize
+        self.popupIconSize = Self.clampedPopupIconSize(rawIconSize)
         self.useGlassEffect = try c.decodeIfPresent(Bool.self, forKey: .useGlassEffect) ?? true
         self.showNotificationBadge = try c.decodeIfPresent(Bool.self, forKey: .showNotificationBadge) ?? false
         self.showDividerWhenExpanded = try c.decodeIfPresent(Bool.self, forKey: .showDividerWhenExpanded) ?? true
