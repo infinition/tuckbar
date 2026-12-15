@@ -12,12 +12,18 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     private static let legacySeparatorAutosaveName = "com.infinition.TuckBar.separator"
 
     private unowned let coordinator: TuckCoordinator
+    private let popupController = HiddenAppsPopupController()
     private var toggleItem: NSStatusItem?
     private var guidePopover: NSPopover?
+    private var badgeDotLayer: CALayer?
 
     public init(coordinator: TuckCoordinator) {
         self.coordinator = coordinator
         super.init()
+    }
+
+    public var popupPanelFrame: CGRect? {
+        popupController.panelFrame
     }
 
     public func install() {
@@ -38,6 +44,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
             button.action = #selector(handleStatusBarClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("TuckBar")
+            installBadgeDotLayer(on: button)
         }
 
         self.toggleItem = item
@@ -45,7 +52,10 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
     }
 
     public func uninstall() {
+        dismissHiddenAppsPopup(notify: false)
         closeGuidePopover()
+        badgeDotLayer?.removeFromSuperlayer()
+        badgeDotLayer = nil
         if let item = toggleItem {
             NSStatusBar.system.removeStatusItem(item)
         }
@@ -75,10 +85,23 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         let l10n = L10n.shared
         let collapsed = coordinator.isCollapsed
         let settings = coordinator.settings
+        let activeBadges = settings.showNotificationBadge && collapsed ? coordinator.hiddenAppBadges : [:]
 
         button.image = TuckBarGlyph.toggleImage(style: settings.iconStyle, isCollapsed: collapsed)
         button.alphaValue = collapsed ? 0.90 : 1.0
-        button.toolTip = collapsed ? l10n.t("tooltip.collapsed") : l10n.t("tooltip.expanded")
+
+        if !activeBadges.isEmpty {
+            let names = activeBadges.keys
+                .map { MenuBarVisibilityBridge.displayName(for: $0) }
+                .sorted()
+                .joined(separator: ", ")
+            button.toolTip = l10n.t("tooltip.collapsed_with_badges", [
+                "count": "\(activeBadges.count)",
+                "apps": names
+            ])
+        } else {
+            button.toolTip = collapsed ? l10n.t("tooltip.collapsed") : l10n.t("tooltip.expanded")
+        }
 
         if coordinator.usesNativeHidingEngine {
             // Keep a crisp single-icon width on macOS 27+ so the system never creates
@@ -93,6 +116,69 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         } else {
             item.length = NSStatusItem.squareLength
         }
+
+        updateBadgeDot(on: button, visible: !activeBadges.isEmpty)
+    }
+
+    // MARK: - Hidden Apps Floating Popup (Bar / List)
+
+    public func showHiddenAppsPopup(style: RevealStyle) {
+        guard let button = toggleItem?.button else { return }
+        let items = coordinator.hiddenAppItems(for: style)
+        let settings = coordinator.settings
+
+        popupController.show(
+            style: style,
+            items: items,
+            useGlass: settings.useGlassEffect,
+            showBadges: settings.showNotificationBadge,
+            anchorButton: button,
+            onSelectApp: { [weak self] bundleID, isRightClick in
+                self?.coordinator.triggerHiddenAppFromPopup(bundleID, isRightClick: isRightClick)
+            },
+            onExpandInline: { [weak self] in
+                self?.coordinator.expand()
+            },
+            onDismiss: { [weak self] in
+                self?.coordinator.handlePopupDismissed()
+            }
+        )
+    }
+
+    public func dismissHiddenAppsPopup(notify: Bool = true) {
+        popupController.dismiss(notify: notify)
+    }
+
+    // MARK: - Badge Dot Layer on Status Bar Button
+
+    private func installBadgeDotLayer(on button: NSStatusBarButton) {
+        button.wantsLayer = true
+        let dot = CALayer()
+        dot.backgroundColor = NSColor.systemRed.cgColor
+        dot.borderColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        dot.borderWidth = 0.5
+        dot.cornerRadius = 2.75
+        dot.isHidden = true
+        dot.zPosition = 10
+        button.layer?.addSublayer(dot)
+        self.badgeDotLayer = dot
+    }
+
+    private func updateBadgeDot(on button: NSStatusBarButton, visible: Bool) {
+        if badgeDotLayer == nil {
+            installBadgeDotLayer(on: button)
+        }
+        guard let dot = badgeDotLayer else { return }
+        let dotSize: CGFloat = 5.5
+        let bounds = button.bounds
+        let x = max(0, bounds.width - dotSize - 2.5)
+        let y = button.isFlipped ? 2.5 : max(0, bounds.height - dotSize - 2.5)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dot.frame = CGRect(x: x, y: y, width: dotSize, height: dotSize)
+        dot.isHidden = !visible
+        CATransaction.commit()
     }
 
     // MARK: - Native Button Click Handling (macOS 27 NSSceneStatusItem compatible)
@@ -104,6 +190,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
             || event?.modifierFlags.contains(.option) == true
 
         if isSecondary {
+            dismissHiddenAppsPopup()
             closeGuidePopover()
             showContextMenu()
         } else {
@@ -115,6 +202,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
     public func showGuidePopover() {
         guard let button = toggleItem?.button else { return }
+        dismissHiddenAppsPopup()
         coordinator.refreshPermissions()
 
         let pop = guidePopover ?? makeGuidePopover()
@@ -189,7 +277,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         let menu = NSMenu()
 
         let toggleTitle = coordinator.isCollapsed ? l10n.t("action.expand") : l10n.t("action.collapse")
-        let toggleMenuItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggle), keyEquivalent: "")
+        let toggleMenuItem = NSMenuItem(title: toggleTitle, action: #selector(menuToggleInline), keyEquivalent: "")
         toggleMenuItem.target = self
         menu.addItem(toggleMenuItem)
 
@@ -231,6 +319,47 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
                 menu.addItem(appsRoot)
             }
         }
+
+        menu.addItem(.separator())
+
+        // Display mode submenu (Menu bar inline / Thaw-style popup bar / Vertical popup list)
+        let revealMenu = NSMenu()
+        for style in RevealStyle.allCases {
+            let item = NSMenuItem(
+                title: l10n.t("menu.reveal_style.\(style.rawValue)"),
+                action: #selector(menuSelectRevealStyle(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = (settings.revealStyle == style) ? .on : .off
+            revealMenu.addItem(item)
+        }
+        let revealRoot = NSMenuItem(title: l10n.t("menu.reveal_style"), action: nil, keyEquivalent: "")
+        revealRoot.submenu = revealMenu
+        menu.addItem(revealRoot)
+
+        // macOS Liquid Glass toggle (when available on macOS 26+)
+        if GlassEffectSupport.isAvailable {
+            let glassItem = NSMenuItem(
+                title: l10n.t("menu.glass_effect"),
+                action: #selector(menuToggleGlassEffect),
+                keyEquivalent: ""
+            )
+            glassItem.target = self
+            glassItem.state = settings.useGlassEffect ? .on : .off
+            menu.addItem(glassItem)
+        }
+
+        // Notification badge toggle
+        let badgeItem = NSMenuItem(
+            title: l10n.t("menu.notification_badge"),
+            action: #selector(menuToggleNotificationBadge),
+            keyEquivalent: ""
+        )
+        badgeItem.target = self
+        badgeItem.state = settings.showNotificationBadge ? .on : .off
+        menu.addItem(badgeItem)
 
         menu.addItem(.separator())
 
@@ -318,7 +447,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
         let memStr = l10n.formatMB(coordinator.selfPhysicalFootprintBytes())
         let infoItem = NSMenuItem(
             title: l10n.t("app.footprint", ["version": version, "memory": memStr]),
@@ -335,13 +464,31 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
         return menu
     }
 
-    @objc private func menuToggle() {
-        coordinator.toggle()
+    @objc private func menuToggleInline() {
+        if coordinator.isCollapsed {
+            coordinator.expand()
+        } else {
+            coordinator.collapse()
+        }
     }
 
     @objc private func menuToggleApp(_ sender: NSMenuItem) {
         guard let bundleID = sender.representedObject as? String else { return }
         coordinator.toggleAppVisibilitySelection(bundleID)
+    }
+
+    @objc private func menuSelectRevealStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let style = RevealStyle(rawValue: raw) else { return }
+        coordinator.updateSettings { $0.revealStyle = style }
+    }
+
+    @objc private func menuToggleGlassEffect() {
+        coordinator.updateSettings { $0.useGlassEffect.toggle() }
+    }
+
+    @objc private func menuToggleNotificationBadge() {
+        coordinator.updateSettings { $0.showNotificationBadge.toggle() }
     }
 
     @objc private func menuSelectAutoCollapse(_ sender: NSMenuItem) {

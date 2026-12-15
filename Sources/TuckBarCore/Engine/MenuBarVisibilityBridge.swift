@@ -250,6 +250,154 @@ public final class MenuBarVisibilityBridge {
         }
     }
 
+    /// Temporarily reveals a single hidden app in the menu bar without disturbing other tucked apps.
+    @discardableResult
+    public func temporarilyShow(bundleID: String) -> Bool {
+        do {
+            let rawArray = try readRawTrackedArray()
+            let applied = TrackedAppsCodec.apply(hide: [], restore: [bundleID], to: rawArray)
+            if !applied.restoredNow.isEmpty {
+                try writeRawTrackedArray(applied.updated)
+                Self.logger.notice("Temporarily revealed app: \(bundleID, privacy: .public)")
+            }
+            return true
+        } catch {
+            Self.logger.error("Failed to temporarily reveal \(bundleID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
+
+    /// Re-hides a single app that was temporarily revealed from the popup bar or list.
+    @discardableResult
+    public func rehideSingleApp(bundleID: String) -> Bool {
+        do {
+            let rawArray = try readRawTrackedArray()
+            let applied = TrackedAppsCodec.apply(hide: [bundleID], restore: [], to: rawArray)
+            if !applied.hiddenNow.isEmpty {
+                try writeRawTrackedArray(applied.updated)
+                Self.logger.notice("Re-hid temporarily revealed app: \(bundleID, privacy: .public)")
+            }
+            return true
+        } catch {
+            Self.logger.error("Failed to re-hide \(bundleID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
+
+    /// Waits briefly for the target app's status item to appear in the menu bar, then triggers a click on it.
+    public func triggerStatusItemClick(
+        bundleID: String,
+        rightClick: Bool,
+        menuBarMaxY: CGFloat
+    ) async -> Bool {
+        guard hasAccessibilityAccess() else { return false }
+
+        let matchingPIDs = Self.matchingPIDs(for: bundleID)
+        guard !matchingPIDs.isEmpty else { return false }
+
+        // Control Center takes a short moment to expose the status item window after flipping isAllowed.
+        let maxAttempts = 14
+        for attempt in 0..<maxAttempts {
+            if let hit = await findFirstStatusItem(pids: matchingPIDs, maxY: menuBarMaxY) {
+                if attempt == 0 {
+                    // Brief settle delay when the item just appeared so its tracking area is ready.
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                }
+                let pressed = await performStatusItemAction(hit: hit, rightClick: rightClick)
+                if pressed {
+                    return true
+                }
+            }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+        }
+        return false
+    }
+
+    private struct StatusItemHit: @unchecked Sendable {
+        let element: AXUIElement
+        let frame: CGRect
+    }
+
+    private func findFirstStatusItem(pids: [pid_t], maxY: CGFloat) async -> StatusItemHit? {
+        await withCheckedContinuation { continuation in
+            Self.axScanQueue.async {
+                for pid in pids {
+                    let appElement = AXUIElementCreateApplication(pid)
+                    AXUIElementSetMessagingTimeout(appElement, Self.axTimeoutSeconds)
+
+                    var barRef: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(appElement, "AXExtrasMenuBar" as CFString, &barRef) == .success,
+                          let barRef else {
+                        continue
+                    }
+                    let barElement = barRef as! AXUIElement
+
+                    var childrenRef: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(barElement, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                          let children = childrenRef as? [AXUIElement] else {
+                        continue
+                    }
+
+                    for child in children {
+                        if let frame = Self.axFrame(of: child),
+                           frame.width > 1,
+                           frame.height > 1,
+                           frame.minY <= maxY {
+                            continuation.resume(returning: StatusItemHit(element: child, frame: frame))
+                            return
+                        }
+                    }
+                }
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    private func performStatusItemAction(hit: StatusItemHit, rightClick: Bool) async -> Bool {
+        let axSucceeded: Bool = await withCheckedContinuation { continuation in
+            Self.axScanQueue.async {
+                let axAction: CFString = rightClick ? (kAXShowMenuAction as CFString) : (kAXPressAction as CFString)
+                let err = AXUIElementPerformAction(hit.element, axAction)
+                continuation.resume(returning: err == .success)
+            }
+        }
+
+        if axSucceeded {
+            return true
+        }
+
+        // Fallback to synthetic CGEvent click at the status item's center (for Electron/custom status items).
+        let center = CGPoint(x: hit.frame.midX, y: hit.frame.midY)
+        let downType: CGEventType = rightClick ? .rightMouseDown : .leftMouseDown
+        let upType: CGEventType = rightClick ? .rightMouseUp : .leftMouseUp
+        let button: CGMouseButton = rightClick ? .right : .left
+
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: button),
+              let down = CGEvent(mouseEventSource: source, mouseType: downType, mouseCursorPosition: center, mouseButton: button),
+              let up = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: center, mouseButton: button) else {
+            return false
+        }
+
+        move.post(tap: .cghidEventTap)
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
+    }
+
+    private static func matchingPIDs(for bundleID: String) -> [pid_t] {
+        var pids: [pid_t] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard let appBundleID = app.bundleIdentifier else { continue }
+            if appBundleID == bundleID {
+                pids.insert(app.processIdentifier, at: 0)
+            } else if enclosingBundleIDs(for: app.bundleURL).contains(bundleID) {
+                pids.append(app.processIdentifier)
+            }
+        }
+        return pids
+    }
+
     // MARK: - On-Demand Accessibility Scan (Left of TuckBar)
 
     public func scanAppsLeftOf(
@@ -427,5 +575,17 @@ public final class MenuBarVisibilityBridge {
             return name
         }
         return bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+    }
+
+    public static func appIcon(for bundleID: String) -> NSImage {
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
+           let icon = running.icon {
+            return icon
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return NSImage(systemSymbolName: "app.dashed", accessibilityDescription: bundleID)
+            ?? NSImage(size: NSSize(width: 20, height: 20))
     }
 }

@@ -56,6 +56,20 @@ public struct GuidePopoverView: View {
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
+                    Text(l10n.t("guide.reveal_style"))
+                        .font(.system(size: 11.5))
+                    Spacer()
+                    Picker("", selection: binding(\.revealStyle)) {
+                        ForEach(RevealStyle.allCases, id: \.self) { style in
+                            Text(l10n.t("menu.reveal_style.\(style.rawValue)")).tag(style)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 176)
+                }
+
+                HStack {
                     Text(l10n.t("guide.icon_style"))
                         .font(.system(size: 11.5))
                     Spacer()
@@ -86,6 +100,28 @@ public struct GuidePopoverView: View {
                     .frame(width: 110)
                 }
 
+                if GlassEffectSupport.isAvailable {
+                    HStack {
+                        Text(l10n.t("guide.glass_effect"))
+                            .font(.system(size: 11.5))
+                        Spacer()
+                        Toggle("", isOn: binding(\.useGlassEffect))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                    }
+                }
+
+                HStack {
+                    Text(l10n.t("guide.notification_badge"))
+                        .font(.system(size: 11.5))
+                    Spacer()
+                    Toggle("", isOn: binding(\.showNotificationBadge))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                }
+
                 HStack {
                     Text(l10n.t("guide.launch_at_login"))
                         .font(.system(size: 11.5))
@@ -97,8 +133,7 @@ public struct GuidePopoverView: View {
                 }
             }
             .padding(10)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+            .tuckGlassCard(enabled: coordinator.settings.useGlassEffect, cornerRadius: 9)
 
             HStack(spacing: 8) {
                 Button(l10n.t("guide.close")) {
@@ -117,8 +152,12 @@ public struct GuidePopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 372)
-        .background(.ultraThinMaterial)
+        .frame(width: 382)
+        .background(
+            coordinator.settings.useGlassEffect && GlassEffectSupport.isAvailable
+                ? AnyShapeStyle(.clear)
+                : AnyShapeStyle(.ultraThinMaterial)
+        )
         .onAppear {
             coordinator.refreshPermissions()
         }
@@ -170,8 +209,7 @@ public struct GuidePopoverView: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+        .tuckGlassCard(enabled: coordinator.settings.useGlassEffect, cornerRadius: 9)
     }
 
     private func permissionRow(

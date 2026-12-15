@@ -6,10 +6,19 @@ public enum ToggleIconStyle: String, Codable, CaseIterable, Sendable {
     case dot
 }
 
+public enum RevealStyle: String, Codable, CaseIterable, Sendable {
+    case inline
+    case popupBar
+    case popupList
+}
+
 public struct TuckBarSettings: Codable, Equatable, Sendable {
     public var autoCollapseSeconds: Int
     public var collapseAtLaunch: Bool
     public var iconStyle: ToggleIconStyle
+    public var revealStyle: RevealStyle
+    public var useGlassEffect: Bool
+    public var showNotificationBadge: Bool
     public var showDividerWhenExpanded: Bool
     public var launchAtLogin: Bool
     public var language: AppLanguage
@@ -23,6 +32,9 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         autoCollapseSeconds: Int = 10,
         collapseAtLaunch: Bool = true,
         iconStyle: ToggleIconStyle = .infinity,
+        revealStyle: RevealStyle = .inline,
+        useGlassEffect: Bool = true,
+        showNotificationBadge: Bool = false,
         showDividerWhenExpanded: Bool = true,
         launchAtLogin: Bool = false,
         language: AppLanguage = .system,
@@ -34,6 +46,9 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
             ? autoCollapseSeconds : 10
         self.collapseAtLaunch = collapseAtLaunch
         self.iconStyle = iconStyle
+        self.revealStyle = revealStyle
+        self.useGlassEffect = useGlassEffect
+        self.showNotificationBadge = showNotificationBadge
         self.showDividerWhenExpanded = showDividerWhenExpanded
         self.launchAtLogin = launchAtLogin
         self.language = language
@@ -46,6 +61,9 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         case autoCollapseSeconds
         case collapseAtLaunch
         case iconStyle
+        case revealStyle
+        case useGlassEffect
+        case showNotificationBadge
         case showDividerWhenExpanded
         case launchAtLogin
         case language
@@ -60,6 +78,9 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         self.autoCollapseSeconds = Self.allowedAutoCollapseSeconds.contains(rawAuto) ? rawAuto : 10
         self.collapseAtLaunch = try c.decodeIfPresent(Bool.self, forKey: .collapseAtLaunch) ?? true
         self.iconStyle = try c.decodeIfPresent(ToggleIconStyle.self, forKey: .iconStyle) ?? .infinity
+        self.revealStyle = try c.decodeIfPresent(RevealStyle.self, forKey: .revealStyle) ?? .inline
+        self.useGlassEffect = try c.decodeIfPresent(Bool.self, forKey: .useGlassEffect) ?? true
+        self.showNotificationBadge = try c.decodeIfPresent(Bool.self, forKey: .showNotificationBadge) ?? false
         self.showDividerWhenExpanded = try c.decodeIfPresent(Bool.self, forKey: .showDividerWhenExpanded) ?? true
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system

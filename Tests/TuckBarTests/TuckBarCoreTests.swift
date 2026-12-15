@@ -163,6 +163,9 @@ final class TuckBarCoreTests: XCTestCase {
             autoCollapseSeconds: 15,
             collapseAtLaunch: false,
             iconStyle: .chevron,
+            revealStyle: .popupList,
+            useGlassEffect: false,
+            showNotificationBadge: true,
             showDividerWhenExpanded: false,
             launchAtLogin: true,
             language: .fr,
@@ -173,17 +176,167 @@ final class TuckBarCoreTests: XCTestCase {
         store.save(custom)
         XCTAssertEqual(store.load(), custom)
 
-        // Legacy v1.0 JSON without pinned/excluded arrays must decode cleanly
+        // Legacy v1.0 JSON without pinned/excluded/popup/glass/badge fields must decode cleanly
         let legacyJSON = """
         {"autoCollapseSeconds":5,"collapseAtLaunch":true,"iconStyle":"dot","showDividerWhenExpanded":true,"launchAtLogin":true,"language":"system","hasCompletedOnboarding":true}
         """.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(TuckBarSettings.self, from: legacyJSON)
         XCTAssertEqual(decodedLegacy.autoCollapseSeconds, 5)
         XCTAssertEqual(decodedLegacy.iconStyle, .dot)
+        XCTAssertEqual(decodedLegacy.revealStyle, .inline)
+        XCTAssertEqual(decodedLegacy.useGlassEffect, true)
+        XCTAssertEqual(decodedLegacy.showNotificationBadge, false)
         XCTAssertTrue(decodedLegacy.pinnedHiddenBundleIDs.isEmpty)
         XCTAssertTrue(decodedLegacy.excludedBundleIDs.isEmpty)
 
         let clamped = TuckBarSettings(autoCollapseSeconds: 999)
         XCTAssertEqual(clamped.autoCollapseSeconds, 10)
+    }
+
+    func testMenuBarHoverDetectionMultiMonitor() {
+        let primary = ScreenMenuBarGeometry(
+            frame: CGRect(x: 0, y: 0, width: 1800, height: 1169),
+            menuBarHeight: 38
+        )
+        let external = ScreenMenuBarGeometry(
+            frame: CGRect(x: 1800, y: 0, width: 2560, height: 1440),
+            menuBarHeight: 25
+        )
+        let screens = [primary, external]
+
+        // Inside primary menu bar
+        XCTAssertTrue(MenuBarActivityPolicy.isPointInMenuBar(CGPoint(x: 1200, y: 1150), screens: screens))
+        // Within vertical forgiveness margin just below primary menu bar
+        XCTAssertTrue(MenuBarActivityPolicy.isPointInMenuBar(CGPoint(x: 1200, y: 1128), screens: screens))
+        // Well below primary menu bar
+        XCTAssertFalse(MenuBarActivityPolicy.isPointInMenuBar(CGPoint(x: 1200, y: 900), screens: screens))
+        // Inside external monitor menu bar
+        XCTAssertTrue(MenuBarActivityPolicy.isPointInMenuBar(CGPoint(x: 3200, y: 1425), screens: screens))
+        // Below external monitor menu bar
+        XCTAssertFalse(MenuBarActivityPolicy.isPointInMenuBar(CGPoint(x: 3200, y: 1200), screens: screens))
+    }
+
+    func testExternalMenuAndPopoverDetectionIgnoresPersistentOverlays() {
+        let selfPID: pid_t = 1000
+        let baseline: Set<CGWindowID> = [10, 11, 12]
+
+        // Persistent overlays already present before expand must NOT block auto-collapse
+        let persistentWindows = [
+            OnScreenWindowSnapshot(windowID: 10, ownerPID: 804, ownerName: "TheBoringNotch", layer: 27, bounds: CGRect(x: 580, y: 0, width: 640, height: 210), alpha: 1),
+            OnScreenWindowSnapshot(windowID: 11, ownerPID: 765, ownerName: "Nook", layer: 26, bounds: CGRect(x: 1786, y: 1155, width: 14, height: 14), alpha: 1),
+            OnScreenWindowSnapshot(windowID: 12, ownerPID: 405, ownerName: "Window Server", layer: 24, bounds: CGRect(x: 0, y: 0, width: 1800, height: 39), alpha: 1)
+        ]
+
+        XCTAssertFalse(
+            MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+                windows: persistentWindows,
+                baselineWindowIDs: baseline,
+                selfPID: selfPID,
+                cursorCGPoint: CGPoint(x: 900, y: 600),
+                menuBarBottomCGY: 38
+            )
+        )
+
+        // Newly opened NSMenu (layer 101) blocks auto-collapse even when cursor is elsewhere
+        let withContextMenu = persistentWindows + [
+            OnScreenWindowSnapshot(windowID: 500, ownerPID: 2020, ownerName: "Tailscale", layer: 101, bounds: CGRect(x: 1300, y: 38, width: 220, height: 280), alpha: 1)
+        ]
+        XCTAssertTrue(
+            MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+                windows: withContextMenu,
+                baselineWindowIDs: baseline,
+                selfPID: selfPID,
+                cursorCGPoint: CGPoint(x: 500, y: 500),
+                menuBarBottomCGY: 38
+            )
+        )
+
+        // Newly opened menu bar NSPopover (layer 25 near top edge) blocks auto-collapse
+        let withPopover = persistentWindows + [
+            OnScreenWindowSnapshot(windowID: 501, ownerPID: 3030, ownerName: "Docker", layer: 25, bounds: CGRect(x: 1100, y: 42, width: 320, height: 420), alpha: 1)
+        ]
+        XCTAssertTrue(
+            MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+                windows: withPopover,
+                baselineWindowIDs: baseline,
+                selfPID: selfPID,
+                cursorCGPoint: CGPoint(x: 200, y: 500),
+                menuBarBottomCGY: 38
+            )
+        )
+
+        // TuckBar's own windows are ignored here
+        let ownWindow = persistentWindows + [
+            OnScreenWindowSnapshot(windowID: 502, ownerPID: selfPID, ownerName: "TuckBar", layer: 101, bounds: CGRect(x: 1300, y: 38, width: 200, height: 200), alpha: 1)
+        ]
+        XCTAssertFalse(
+            MenuBarActivityPolicy.hasActiveExternalMenuOrPopover(
+                windows: ownWindow,
+                baselineWindowIDs: baseline,
+                selfPID: selfPID,
+                cursorCGPoint: CGPoint(x: 200, y: 500),
+                menuBarBottomCGY: 38
+            )
+        )
+    }
+
+    @MainActor
+    func testPopupPanelOriginClamping() {
+        let visible = CGRect(x: 0, y: 40, width: 1440, height: 835)
+        let panelSize = CGSize(width: 248, height: 200)
+
+        // Centered cleanly beneath TuckBar icon
+        let centered = HiddenAppsPopupController.computePanelOrigin(
+            anchorFrame: CGRect(x: 1000, y: 875, width: 24, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(centered.x, 888)
+        XCTAssertEqual(centered.y, 669)
+
+        // Clamped near right screen edge
+        let rightEdge = HiddenAppsPopupController.computePanelOrigin(
+            anchorFrame: CGRect(x: 1400, y: 875, width: 24, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(rightEdge.x, 1182)
+
+        // Clamped near left screen edge
+        let leftEdge = HiddenAppsPopupController.computePanelOrigin(
+            anchorFrame: CGRect(x: 20, y: 875, width: 24, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(leftEdge.x, 10)
+    }
+
+    func testNotificationBadgeMatching() {
+        let hidden: Set<String> = ["com.tinyspeck.slackmacgap", "com.hnc.Discord", "com.example.Quiet"]
+        let byBundle = [
+            "com.tinyspeck.slackmacgap": "3",
+            "com.apple.mail": "9"
+        ]
+        let byTitle = [
+            "discord": "•",
+            "messages": "1"
+        ]
+        let names = [
+            "com.tinyspeck.slackmacgap": "Slack",
+            "com.hnc.Discord": "Discord",
+            "com.example.Quiet": "Quiet"
+        ]
+
+        let matched = NotificationBadgeDetector.matchHiddenBadges(
+            hiddenBundleIDs: hidden,
+            dockBadgesByBundleID: byBundle,
+            dockBadgesByTitle: byTitle,
+            appDisplayNames: names
+        )
+
+        XCTAssertEqual(matched, [
+            "com.tinyspeck.slackmacgap": "3",
+            "com.hnc.Discord": "•"
+        ])
     }
 }

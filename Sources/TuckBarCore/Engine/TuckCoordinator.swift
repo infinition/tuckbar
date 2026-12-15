@@ -16,16 +16,25 @@ public final class TuckCoordinator: ObservableObject {
     @Published public private(set) var hasFullDiskAccess: Bool = false
     @Published public private(set) var hasAccessibilityAccess: Bool = false
     @Published public private(set) var activeHiddenBundleIDs: Set<String> = []
+    @Published public private(set) var hiddenAppBadges: [String: String] = [:]
+    @Published public private(set) var isPopupVisible: Bool = false
 
     public let usesNativeHidingEngine: Bool
 
     private let settingsStore: SettingsStore
     private let bridge: MenuBarVisibilityBridge
     private let isDemoMode: Bool
+    private let activityMonitor = MenuBarActivityMonitor()
+    private let tempRevealMonitor = MenuBarActivityMonitor()
+
     private var statusBarController: StatusBarController?
-    private var autoCollapseWorkItem: DispatchWorkItem?
     private var collapseTask: Task<Void, Never>?
+    private var tempRevealTask: Task<Void, Never>?
+    private var badgeScanTask: Task<Void, Never>?
+    private var badgeTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
+    private var lastKnownAppOrder: [String] = []
+    private var temporarilyRevealedBundleID: String?
     private var isStarted = false
     private var isMenuOrPopoverActive = false
     private var lastToggleTimestamp: TimeInterval = 0
@@ -67,6 +76,7 @@ public final class TuckCoordinator: ObservableObject {
                     activeHiddenBundleIDs = orphaned
                     isCollapsed = true
                     controller.applyState()
+                    updateBadgeMonitoring()
                     return
                 } else {
                     bridge.restoreAllManaged()
@@ -93,8 +103,12 @@ public final class TuckCoordinator: ObservableObject {
 
     public func shutdown() {
         cancelAutoCollapse()
+        cancelTemporaryReveal(rehide: false)
+        stopBadgeMonitoring()
         collapseTask?.cancel()
         collapseTask = nil
+        statusBarController?.dismissHiddenAppsPopup(notify: false)
+        isPopupVisible = false
         if usesNativeHidingEngine && !isDemoMode {
             bridge.restoreAllManaged()
             activeHiddenBundleIDs = []
@@ -158,6 +172,42 @@ public final class TuckCoordinator: ObservableObject {
         return bridge.listTrackedThirdPartyApps(excluding: Bundle.main.bundleIdentifier)
     }
 
+    public func hiddenAppItems(for style: RevealStyle) -> [HiddenAppItem] {
+        let ids = activeHiddenBundleIDs
+        guard !ids.isEmpty else { return [] }
+
+        let orderedIDs: [String]
+        if style == .popupBar {
+            let orderIndex = Dictionary(uniqueKeysWithValues: lastKnownAppOrder.enumerated().map { ($1, $0) })
+            orderedIDs = ids.sorted { lhs, rhs in
+                switch (orderIndex[lhs], orderIndex[rhs]) {
+                case let (l?, r?):
+                    return l < r
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    return MenuBarVisibilityBridge.displayName(for: lhs)
+                        .localizedCaseInsensitiveCompare(MenuBarVisibilityBridge.displayName(for: rhs)) == .orderedAscending
+                }
+            }
+        } else {
+            orderedIDs = ids.sorted { lhs, rhs in
+                MenuBarVisibilityBridge.displayName(for: lhs)
+                    .localizedCaseInsensitiveCompare(MenuBarVisibilityBridge.displayName(for: rhs)) == .orderedAscending
+            }
+        }
+
+        return orderedIDs.map { bundleID in
+            HiddenAppItem(
+                bundleID: bundleID,
+                displayName: MenuBarVisibilityBridge.displayName(for: bundleID),
+                badgeLabel: settings.showNotificationBadge ? hiddenAppBadges[bundleID] : nil
+            )
+        }
+    }
+
     public func toggleAppVisibilitySelection(_ bundleID: String) {
         let currentlyTucked = isAppMarkedForTuck(bundleID)
         updateSettings { s in
@@ -189,21 +239,137 @@ public final class TuckCoordinator: ObservableObject {
             return
         }
         lastToggleTimestamp = now
-        if isCollapsed {
-            expand()
+
+        if settings.revealStyle == .inline {
+            if isCollapsed {
+                expand()
+            } else {
+                collapse()
+            }
+            return
+        }
+
+        // Popup Bar / Popup List mode: icons remain tucked in the main menu bar
+        // while left-click toggles the floating popup.
+        if isPopupVisible {
+            dismissHiddenAppsPopup()
+        } else if isCollapsed {
+            showHiddenAppsPopup()
         } else {
             collapse()
         }
     }
 
+    public func showHiddenAppsPopup() {
+        guard settings.revealStyle != .inline else {
+            expand()
+            return
+        }
+        cancelTemporaryReveal(rehide: true)
+        statusBarController?.closeGuidePopover()
+        isPopupVisible = true
+        statusBarController?.showHiddenAppsPopup(style: settings.revealStyle)
+
+        if settings.showNotificationBadge && !activeHiddenBundleIDs.isEmpty {
+            triggerImmediateBadgeScan(refreshPopupIfOpen: true)
+        }
+    }
+
+    public func dismissHiddenAppsPopup() {
+        isPopupVisible = false
+        statusBarController?.dismissHiddenAppsPopup(notify: false)
+    }
+
+    public func handlePopupDismissed() {
+        isPopupVisible = false
+    }
+
+    public func triggerHiddenAppFromPopup(_ bundleID: String, isRightClick: Bool) {
+        dismissHiddenAppsPopup()
+
+        if !usesNativeHidingEngine {
+            expand()
+            return
+        }
+
+        guard !isDemoMode else { return }
+
+        cancelTemporaryReveal(rehide: true)
+
+        let baselineBeforeReveal = Set(MenuBarActivityMonitor.captureOnScreenWindows().map(\.windowID))
+        guard bridge.temporarilyShow(bundleID: bundleID) else { return }
+
+        temporarilyRevealedBundleID = bundleID
+        let menuBarMaxY = statusBarController?.toggleBoundaryMetrics()?.menuBarMaxY ?? 54
+
+        tempRevealTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let clicked = await self.bridge.triggerStatusItemClick(
+                bundleID: bundleID,
+                rightClick: isRightClick,
+                menuBarMaxY: menuBarMaxY
+            )
+            guard !Task.isCancelled, self.temporarilyRevealedBundleID == bundleID else { return }
+
+            let idleDelay: TimeInterval
+            if clicked {
+                idleDelay = 1.4
+            } else {
+                // Accessibility not granted or custom item did not react: leave visible long enough
+                // for the user to click it manually, then tuck back once idle.
+                idleDelay = TimeInterval(self.settings.autoCollapseSeconds > 0 ? self.settings.autoCollapseSeconds : 6)
+            }
+
+            self.tempRevealMonitor.start(
+                idleTimeout: idleDelay,
+                baselineWindowIDs: baselineBeforeReveal,
+                popupFrameProvider: { [weak self] in self?.statusBarController?.popupPanelFrame },
+                isOwnUIActive: { [weak self] in self?.isMenuOrPopoverActive ?? false },
+                onIdleTimeout: { [weak self] in
+                    self?.finishTemporaryReveal(bundleID: bundleID)
+                }
+            )
+        }
+    }
+
+    private func finishTemporaryReveal(bundleID: String) {
+        guard temporarilyRevealedBundleID == bundleID else { return }
+        temporarilyRevealedBundleID = nil
+        tempRevealTask?.cancel()
+        tempRevealTask = nil
+        tempRevealMonitor.stop()
+
+        guard isCollapsed, usesNativeHidingEngine, activeHiddenBundleIDs.contains(bundleID) else { return }
+        bridge.rehideSingleApp(bundleID: bundleID)
+        if settings.showNotificationBadge {
+            triggerImmediateBadgeScan(refreshPopupIfOpen: false)
+        }
+    }
+
+    private func cancelTemporaryReveal(rehide: Bool) {
+        tempRevealTask?.cancel()
+        tempRevealTask = nil
+        tempRevealMonitor.stop()
+        if let active = temporarilyRevealedBundleID {
+            temporarilyRevealedBundleID = nil
+            if rehide && usesNativeHidingEngine && activeHiddenBundleIDs.contains(active) {
+                bridge.rehideSingleApp(bundleID: active)
+            }
+        }
+    }
+
     public func expand() {
         Self.logger.info("Expanding menu bar (autoCollapse=\(self.settings.autoCollapseSeconds, privacy: .public)s)")
+        dismissHiddenAppsPopup()
+        cancelTemporaryReveal(rehide: false)
+        stopBadgeMonitoring()
         collapseTask?.cancel()
         collapseTask = nil
         if usesNativeHidingEngine && !isDemoMode {
             bridge.restoreAllManaged()
             activeHiddenBundleIDs = []
         }
+        hiddenAppBadges = [:]
         isCollapsed = false
         statusBarController?.applyState()
         scheduleAutoCollapseIfNeeded()
@@ -211,7 +377,9 @@ public final class TuckCoordinator: ObservableObject {
 
     public func collapse() {
         Self.logger.info("Collapsing menu bar")
+        dismissHiddenAppsPopup()
         cancelAutoCollapse()
+        cancelTemporaryReveal(rehide: false)
         collapseTask?.cancel()
 
         if !usesNativeHidingEngine {
@@ -242,6 +410,7 @@ public final class TuckCoordinator: ObservableObject {
         collapseTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var desired: [(bundleID: String, parentBundleIDs: [String])] = []
+            var scannedOrder: [String] = []
 
             if self.hasAccessibilityAccess, let boundary {
                 let leftApps = await self.bridge.scanAppsLeftOf(
@@ -250,7 +419,15 @@ public final class TuckCoordinator: ObservableObject {
                 )
                 for app in leftApps where !excluded.contains(app.bundleID) {
                     desired.append((app.bundleID, app.parentBundleIDs))
+                    scannedOrder.append(app.bundleID)
+                    for parent in app.parentBundleIDs where !scannedOrder.contains(parent) {
+                        scannedOrder.append(parent)
+                    }
                 }
+            }
+
+            if !scannedOrder.isEmpty {
+                self.lastKnownAppOrder = scannedOrder
             }
 
             for bundleID in previouslyHidden where !excluded.contains(bundleID) {
@@ -280,6 +457,7 @@ public final class TuckCoordinator: ObservableObject {
                 self.activeHiddenBundleIDs = hidden
                 self.isCollapsed = !hidden.isEmpty
                 self.statusBarController?.applyState()
+                self.updateBadgeMonitoring()
             } catch {
                 Self.logger.error("Collapse failed: \(String(describing: error), privacy: .public)")
                 self.hasFullDiskAccess = self.bridge.hasFullDiskAccess()
@@ -306,17 +484,22 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     public func showGuide() {
+        dismissHiddenAppsPopup()
         refreshPermissions()
         statusBarController?.showGuidePopover()
     }
 
     public func resetIconLayout() {
+        dismissHiddenAppsPopup()
         cancelAutoCollapse()
+        cancelTemporaryReveal(rehide: false)
+        stopBadgeMonitoring()
         collapseTask?.cancel()
         if usesNativeHidingEngine && !isDemoMode {
             bridge.restoreAllManaged()
             activeHiddenBundleIDs = []
         }
+        hiddenAppBadges = [:]
         isCollapsed = false
         statusBarController?.resetLayout()
     }
@@ -328,6 +511,9 @@ public final class TuckCoordinator: ObservableObject {
         let languageChanged = next.language != settings.language
         let loginChanged = next.launchAtLogin != settings.launchAtLogin
         let autoChanged = next.autoCollapseSeconds != settings.autoCollapseSeconds
+        let revealStyleChanged = next.revealStyle != settings.revealStyle
+        let glassChanged = next.useGlassEffect != settings.useGlassEffect
+        let badgeChanged = next.showNotificationBadge != settings.showNotificationBadge
 
         settings = next
         settingsStore.save(next)
@@ -340,6 +526,14 @@ public final class TuckCoordinator: ObservableObject {
         }
         if autoChanged && !isCollapsed && !isMenuOrPopoverActive {
             scheduleAutoCollapseIfNeeded()
+        }
+        if badgeChanged {
+            updateBadgeMonitoring()
+        }
+        if revealStyleChanged && next.revealStyle == .inline {
+            dismissHiddenAppsPopup()
+        } else if (revealStyleChanged || glassChanged || badgeChanged) && isPopupVisible && next.revealStyle != .inline {
+            statusBarController?.showHiddenAppsPopup(style: next.revealStyle)
         }
 
         statusBarController?.applyState()
@@ -359,7 +553,7 @@ public final class TuckCoordinator: ObservableObject {
         NSApp.terminate(nil)
     }
 
-    // MARK: - One-shot Auto-Collapse (Zero Timers While Collapsed)
+    // MARK: - Smart Activity-Aware Auto-Collapse (Zero Timers While Collapsed)
 
     private func scheduleAutoCollapseIfNeeded() {
         cancelAutoCollapse()
@@ -367,19 +561,70 @@ public final class TuckCoordinator: ObservableObject {
         let delay = settings.autoCollapseSeconds
         guard delay > 0 else { return }
 
-        let work = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
+        activityMonitor.start(
+            idleTimeout: TimeInterval(delay),
+            popupFrameProvider: { [weak self] in self?.statusBarController?.popupPanelFrame },
+            isOwnUIActive: { [weak self] in self?.isMenuOrPopoverActive ?? false },
+            onIdleTimeout: { [weak self] in
                 guard let self, !self.isCollapsed, !self.isMenuOrPopoverActive else { return }
                 self.collapse()
             }
-        }
-        autoCollapseWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: work)
+        )
     }
 
     private func cancelAutoCollapse() {
-        autoCollapseWorkItem?.cancel()
-        autoCollapseWorkItem = nil
+        activityMonitor.stop()
+    }
+
+    // MARK: - Optional Notification Badge Monitoring (Active Only When Enabled & Collapsed)
+
+    private func updateBadgeMonitoring() {
+        stopBadgeMonitoring()
+        guard !isDemoMode,
+              settings.showNotificationBadge,
+              isCollapsed,
+              !activeHiddenBundleIDs.isEmpty else {
+            if !hiddenAppBadges.isEmpty {
+                hiddenAppBadges = [:]
+                statusBarController?.applyState()
+            }
+            return
+        }
+
+        triggerImmediateBadgeScan(refreshPopupIfOpen: true)
+
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.triggerImmediateBadgeScan(refreshPopupIfOpen: true)
+            }
+        }
+        timer.tolerance = 1.5
+        RunLoop.main.add(timer, forMode: .common)
+        self.badgeTimer = timer
+    }
+
+    private func stopBadgeMonitoring() {
+        badgeTimer?.invalidate()
+        badgeTimer = nil
+        badgeScanTask?.cancel()
+        badgeScanTask = nil
+    }
+
+    private func triggerImmediateBadgeScan(refreshPopupIfOpen: Bool) {
+        guard !isDemoMode, settings.showNotificationBadge, !activeHiddenBundleIDs.isEmpty else { return }
+        let targets = activeHiddenBundleIDs
+        badgeScanTask?.cancel()
+        badgeScanTask = Task { @MainActor [weak self] in
+            let badges = await NotificationBadgeDetector.scanBadges(for: targets)
+            guard let self, !Task.isCancelled else { return }
+            if self.hiddenAppBadges != badges {
+                self.hiddenAppBadges = badges
+                self.statusBarController?.applyState()
+                if refreshPopupIfOpen && self.isPopupVisible && self.settings.revealStyle != .inline {
+                    self.statusBarController?.showHiddenAppsPopup(style: self.settings.revealStyle)
+                }
+            }
+        }
     }
 
     // MARK: - Clean Signal Handling (Restore Icons on SIGTERM/SIGINT)
@@ -441,6 +686,9 @@ public final class TuckCoordinator: ObservableObject {
             autoCollapseSeconds: 10,
             collapseAtLaunch: true,
             iconStyle: .infinity,
+            revealStyle: .popupBar,
+            useGlassEffect: true,
+            showNotificationBadge: true,
             showDividerWhenExpanded: true,
             launchAtLogin: true,
             language: .en,
