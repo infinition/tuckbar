@@ -284,6 +284,26 @@ public final class MenuBarVisibilityBridge {
         }
     }
 
+    /// Permanently restores a single app to visible in the menu bar and removes it from the hidden journal.
+    @discardableResult
+    public func unhidePermanently(bundleID: String) -> Bool {
+        do {
+            let rawArray = try readRawTrackedArray()
+            let applied = TrackedAppsCodec.apply(hide: [], restore: [bundleID], to: rawArray)
+            if !applied.restoredNow.isEmpty {
+                try writeRawTrackedArray(applied.updated)
+                Self.logger.notice("Permanently unhid app: \(bundleID, privacy: .public)")
+            }
+            var managed = journal.load()
+            managed.remove(bundleID)
+            journal.save(managed)
+            return true
+        } catch {
+            Self.logger.error("Failed to unhide \(bundleID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
+
     /// Waits for Control Center to render the revealed app's status item into the visible menu bar,
     /// verifies its frame has stabilized, then clicks it via synthetic CGEvent (with AX fallback).
     public func triggerStatusItemClick(

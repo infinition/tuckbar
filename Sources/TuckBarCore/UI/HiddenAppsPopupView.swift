@@ -14,33 +14,56 @@ public struct HiddenAppItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// AppKit hit view layered over a SwiftUI item to cleanly support both left-click and right-click
-/// as well as native macOS tooltips without interfering with hover styling.
+public enum PopupDragEvent {
+    case started(item: HiddenAppItem, screenPoint: CGPoint)
+    case moved(screenPoint: CGPoint, isOutsidePopup: Bool)
+    case ended(item: HiddenAppItem, isOutsidePopup: Bool)
+}
+
+/// AppKit hit view layered over a SwiftUI item to cleanly support left-click, right-click,
+/// native tooltips, and drag-out-to-unhide gestures inside a non-activating panel.
 private struct DualClickSurface: NSViewRepresentable {
+    let item: HiddenAppItem
     let tooltip: String
     let onHoverChange: (Bool) -> Void
+    let onDraggingChange: (Bool) -> Void
     let onClick: (_ isRightClick: Bool) -> Void
+    let onDragEvent: (PopupDragEvent) -> Void
 
     func makeNSView(context: Context) -> DualClickNSView {
         let view = DualClickNSView()
+        view.item = item
         view.toolTip = tooltip
         view.onHoverChange = onHoverChange
+        view.onDraggingChange = onDraggingChange
         view.onClick = onClick
+        view.onDragEvent = onDragEvent
         return view
     }
 
     func updateNSView(_ nsView: DualClickNSView, context: Context) {
+        nsView.item = item
         nsView.toolTip = tooltip
         nsView.onHoverChange = onHoverChange
+        nsView.onDraggingChange = onDraggingChange
         nsView.onClick = onClick
+        nsView.onDragEvent = onDragEvent
     }
 }
 
 private final class DualClickNSView: NSView {
+    private static let dragThreshold: CGFloat = 10
+
+    var item: HiddenAppItem?
     var onHoverChange: ((Bool) -> Void)?
+    var onDraggingChange: ((Bool) -> Void)?
     var onClick: ((Bool) -> Void)?
+    var onDragEvent: ((PopupDragEvent) -> Void)?
+
     private var trackingArea: NSTrackingArea?
     private var isLeftPressed = false
+    private var isDragging = false
+    private var mouseDownScreenPoint: CGPoint = .zero
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -76,12 +99,46 @@ private final class DualClickNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         isLeftPressed = true
+        isDragging = false
+        mouseDownScreenPoint = NSEvent.mouseLocation
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isLeftPressed, let item else { return }
+        let current = NSEvent.mouseLocation
+        let dx = current.x - mouseDownScreenPoint.x
+        let dy = current.y - mouseDownScreenPoint.y
+        let distance = hypot(dx, dy)
+
+        if !isDragging && distance >= Self.dragThreshold {
+            isDragging = true
+            onDraggingChange?(true)
+            onDragEvent?(.started(item: item, screenPoint: current))
+        }
+
+        if isDragging {
+            let outside = isScreenPointOutsidePopup(current)
+            onDragEvent?(.moved(screenPoint: current, isOutsidePopup: outside))
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         let wasPressed = isLeftPressed
+        let wasDragging = isDragging
         isLeftPressed = false
+        isDragging = false
         guard wasPressed else { return }
+
+        if wasDragging {
+            onDraggingChange?(false)
+            if let item {
+                let current = NSEvent.mouseLocation
+                let outside = isScreenPointOutsidePopup(current)
+                onDragEvent?(.ended(item: item, isOutsidePopup: outside))
+            }
+            return
+        }
+
         let local = convert(event.locationInWindow, from: nil)
         guard bounds.contains(local) else { return }
         let isRight = event.modifierFlags.contains(.control)
@@ -99,6 +156,11 @@ private final class DualClickNSView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         true
     }
+
+    private func isScreenPointOutsidePopup(_ point: CGPoint) -> Bool {
+        guard let panelFrame = window?.frame else { return false }
+        return !panelFrame.insetBy(dx: -8, dy: -8).contains(point)
+    }
 }
 
 /// Thaw-style horizontal floating popup bar displaying tucked app icons.
@@ -108,6 +170,7 @@ public struct HiddenAppsPopupBarView: View {
     let maxBarWidth: CGFloat
     let onSelectApp: (_ bundleID: String, _ isRightClick: Bool) -> Void
     let onExpandInline: () -> Void
+    let onDragEvent: (PopupDragEvent) -> Void
     @ObservedObject var l10n: L10n = .shared
 
     public init(
@@ -115,13 +178,15 @@ public struct HiddenAppsPopupBarView: View {
         showBadges: Bool,
         maxBarWidth: CGFloat = 540,
         onSelectApp: @escaping (_ bundleID: String, _ isRightClick: Bool) -> Void,
-        onExpandInline: @escaping () -> Void
+        onExpandInline: @escaping () -> Void,
+        onDragEvent: @escaping (PopupDragEvent) -> Void = { _ in }
     ) {
         self.items = items
         self.showBadges = showBadges
         self.maxBarWidth = maxBarWidth
         self.onSelectApp = onSelectApp
         self.onExpandInline = onExpandInline
+        self.onDragEvent = onDragEvent
     }
 
     public var body: some View {
@@ -140,7 +205,8 @@ public struct HiddenAppsPopupBarView: View {
                             tooltip: tooltipText(for: item),
                             onSelect: { isRight in
                                 onSelectApp(item.bundleID, isRight)
-                            }
+                            },
+                            onDragEvent: onDragEvent
                         )
                     }
                 }
@@ -177,8 +243,10 @@ private struct PopupBarIconCell: View {
     let showBadge: Bool
     let tooltip: String
     let onSelect: (_ isRightClick: Bool) -> Void
+    let onDragEvent: (PopupDragEvent) -> Void
 
     @State private var isHovered = false
+    @State private var isBeingDragged = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -198,15 +266,23 @@ private struct PopupBarIconCell: View {
                     .offset(x: 1, y: 1)
             }
         }
+        .opacity(isBeingDragged ? 0.30 : 1.0)
         .overlay(
             DualClickSurface(
+                item: item,
                 tooltip: tooltip,
                 onHoverChange: { hovered in
                     withAnimation(.easeOut(duration: 0.10)) {
                         isHovered = hovered
                     }
                 },
-                onClick: onSelect
+                onDraggingChange: { dragging in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isBeingDragged = dragging
+                    }
+                },
+                onClick: onSelect,
+                onDragEvent: onDragEvent
             )
         )
         .accessibilityLabel(tooltip)
@@ -219,18 +295,21 @@ public struct HiddenAppsPopupListView: View {
     let showBadges: Bool
     let onSelectApp: (_ bundleID: String, _ isRightClick: Bool) -> Void
     let onExpandInline: () -> Void
+    let onDragEvent: (PopupDragEvent) -> Void
     @ObservedObject var l10n: L10n = .shared
 
     public init(
         items: [HiddenAppItem],
         showBadges: Bool,
         onSelectApp: @escaping (_ bundleID: String, _ isRightClick: Bool) -> Void,
-        onExpandInline: @escaping () -> Void
+        onExpandInline: @escaping () -> Void,
+        onDragEvent: @escaping (PopupDragEvent) -> Void = { _ in }
     ) {
         self.items = items
         self.showBadges = showBadges
         self.onSelectApp = onSelectApp
         self.onExpandInline = onExpandInline
+        self.onDragEvent = onDragEvent
     }
 
     public var body: some View {
@@ -279,7 +358,8 @@ public struct HiddenAppsPopupListView: View {
                             tooltip: tooltipText(for: item),
                             onSelect: { isRight in
                                 onSelectApp(item.bundleID, isRight)
-                            }
+                            },
+                            onDragEvent: onDragEvent
                         )
                     }
                 }
@@ -311,8 +391,10 @@ private struct PopupListRowCell: View {
     let showBadge: Bool
     let tooltip: String
     let onSelect: (_ isRightClick: Bool) -> Void
+    let onDragEvent: (PopupDragEvent) -> Void
 
     @State private var isHovered = false
+    @State private var isBeingDragged = false
 
     var body: some View {
         HStack(spacing: 9) {
@@ -341,18 +423,57 @@ private struct PopupListRowCell: View {
             RoundedRectangle(cornerRadius: 7)
                 .fill(isHovered ? Color.primary.opacity(0.11) : Color.clear)
         )
+        .opacity(isBeingDragged ? 0.30 : 1.0)
         .overlay(
             DualClickSurface(
+                item: item,
                 tooltip: tooltip,
                 onHoverChange: { hovered in
                     withAnimation(.easeOut(duration: 0.10)) {
                         isHovered = hovered
                     }
                 },
-                onClick: onSelect
+                onDraggingChange: { dragging in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        isBeingDragged = dragging
+                    }
+                },
+                onClick: onSelect,
+                onDragEvent: onDragEvent
             )
         )
         .accessibilityLabel(tooltip)
+    }
+}
+
+/// Floating drag ghost shown under the cursor when pulling an app out of the popup.
+struct PopupDragPreviewView: View {
+    let item: HiddenAppItem
+    let isOutsidePopup: Bool
+    @ObservedObject var l10n: L10n = .shared
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(nsImage: MenuBarVisibilityBridge.appIcon(for: item.bundleID))
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 20, height: 20)
+
+            if isOutsidePopup {
+                Image(systemName: "arrow.up.right.circle.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.25, green: 0.78, blue: 0.92))
+
+                Text(l10n.t("popup.drag_release_unhide"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, isOutsidePopup ? 10 : 7)
+        .padding(.vertical, 6)
     }
 }
 

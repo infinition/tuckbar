@@ -273,6 +273,94 @@ public final class TuckCoordinator: ObservableObject {
         if settings.showNotificationBadge && !activeHiddenBundleIDs.isEmpty {
             triggerImmediateBadgeScan(refreshPopupIfOpen: true)
         }
+        absorbNewLeftAppsIfNeeded()
+    }
+
+    public func unhideAppFromPopup(_ bundleID: String) {
+        Self.logger.notice("Unhiding app dragged out of popup: \(bundleID, privacy: .public)")
+        if temporarilyRevealedBundleID == bundleID {
+            cancelTemporaryReveal(rehide: false)
+        }
+
+        updateSettings { s in
+            s.pinnedHiddenBundleIDs.removeAll { $0 == bundleID }
+            if !s.excludedBundleIDs.contains(bundleID) {
+                s.excludedBundleIDs.append(bundleID)
+            }
+        }
+
+        if usesNativeHidingEngine && !isDemoMode {
+            bridge.unhidePermanently(bundleID: bundleID)
+        }
+
+        activeHiddenBundleIDs.remove(bundleID)
+        hiddenAppBadges.removeValue(forKey: bundleID)
+
+        if activeHiddenBundleIDs.isEmpty {
+            isCollapsed = false
+            dismissHiddenAppsPopup()
+        } else if isPopupVisible && settings.revealStyle != .inline {
+            statusBarController?.showHiddenAppsPopup(style: settings.revealStyle)
+        }
+
+        statusBarController?.applyState()
+        updateBadgeMonitoring()
+    }
+
+    private func absorbNewLeftAppsIfNeeded() {
+        guard usesNativeHidingEngine,
+              !isDemoMode,
+              isCollapsed,
+              hasFullDiskAccess,
+              hasAccessibilityAccess,
+              let boundary = statusBarController?.toggleBoundaryMetrics() else {
+            return
+        }
+
+        let excluded = Set(settings.excludedBundleIDs)
+        let currentHidden = activeHiddenBundleIDs
+        let pinned = settings.pinnedHiddenBundleIDs
+        let selfBundleID = Bundle.main.bundleIdentifier
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let leftApps = await self.bridge.scanAppsLeftOf(
+                boundaryX: boundary.minX,
+                menuBarMaxY: boundary.menuBarMaxY
+            )
+            let newCandidates = leftApps.filter { app in
+                !excluded.contains(app.bundleID)
+                    && !currentHidden.contains(app.bundleID)
+                    && !app.parentBundleIDs.contains(where: { excluded.contains($0) || currentHidden.contains($0) })
+            }
+            guard !newCandidates.isEmpty, self.isCollapsed else { return }
+
+            var desired: [(bundleID: String, parentBundleIDs: [String])] = newCandidates.map {
+                ($0.bundleID, $0.parentBundleIDs)
+            }
+            for id in currentHidden where !excluded.contains(id) {
+                desired.append((id, []))
+            }
+            for id in pinned where !excluded.contains(id) {
+                desired.append((id, []))
+            }
+
+            if let updated = try? self.bridge.applyConcealment(
+                desiredApps: desired,
+                excludedBundleIDs: excluded,
+                selfBundleID: selfBundleID
+            ), updated != self.activeHiddenBundleIDs {
+                self.activeHiddenBundleIDs = updated
+                for app in newCandidates where !self.lastKnownAppOrder.contains(app.bundleID) {
+                    self.lastKnownAppOrder.append(app.bundleID)
+                }
+                self.statusBarController?.applyState()
+                if self.isPopupVisible && self.settings.revealStyle != .inline {
+                    self.statusBarController?.showHiddenAppsPopup(style: self.settings.revealStyle)
+                }
+                self.updateBadgeMonitoring()
+            }
+        }
     }
 
     public func dismissHiddenAppsPopup() {

@@ -69,6 +69,7 @@
   "popup.empty": "No tucked apps",
   "popup.expand_in_bar": "Show in menu bar",
   "popup.badge_tooltip": "{app} ({badge})",
+  "popup.drag_release_unhide": "Drop to keep in menu bar",
 
   "demo.collapsed_label": "Collapsed (Default)",
   "demo.expanded_label": "Expanded (On Click)",

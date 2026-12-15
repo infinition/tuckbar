@@ -69,6 +69,7 @@
   "popup.empty": "Aucune app masquée",
   "popup.expand_in_bar": "Afficher dans la barre",
   "popup.badge_tooltip": "{app} ({badge})",
+  "popup.drag_release_unhide": "Relâcher pour afficher dans la barre",
 
   "demo.collapsed_label": "Replié (par défaut)",
   "demo.expanded_label": "Déplié (au clic)",

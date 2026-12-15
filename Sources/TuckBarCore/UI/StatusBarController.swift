@@ -136,6 +136,9 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
             onSelectApp: { [weak self] bundleID, isRightClick in
                 self?.coordinator.triggerHiddenAppFromPopup(bundleID, isRightClick: isRightClick)
             },
+            onDragOutApp: { [weak self] bundleID in
+                self?.coordinator.unhideAppFromPopup(bundleID)
+            },
             onExpandInline: { [weak self] in
                 self?.coordinator.expand()
             },
