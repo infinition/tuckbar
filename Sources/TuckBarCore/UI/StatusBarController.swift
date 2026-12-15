@@ -315,7 +315,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
                         appsMenu.addItem(item)
                     }
                 }
-                let count = coordinator.activeHiddenBundleIDs.count
+                let count = coordinator.runningHiddenBundleIDs.count
                 let rootTitle = count > 0
                     ? l10n.t("menu.tucked_apps.count", ["count": "\(count)"])
                     : l10n.t("menu.tucked_apps")
@@ -459,7 +459,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"
         let memStr = l10n.formatMB(coordinator.selfPhysicalFootprintBytes())
         let infoItem = NSMenuItem(
             title: l10n.t("app.footprint", ["version": version, "memory": memStr]),

@@ -149,16 +149,34 @@ public final class MenuBarVisibilityBridge {
 
     // MARK: - Tracked Applications Listing
 
-    public func listTrackedThirdPartyApps(excluding selfBundleID: String?) -> [TrackedAppSummary] {
+    public func listTrackedThirdPartyApps(
+        excluding selfBundleID: String?,
+        runningBundleIDs: Set<String>? = nil
+    ) -> [TrackedAppSummary] {
         guard let array = try? readRawTrackedArray() else { return [] }
         let states = TrackedAppsCodec.allowedStates(in: array)
+        let running = runningBundleIDs ?? Self.runningBundleIDs()
+        return Self.filterTrackedThirdPartyApps(
+            states: states,
+            runningBundleIDs: running,
+            excluding: selfBundleID
+        )
+    }
+
+    public static func filterTrackedThirdPartyApps(
+        states: [String: Bool],
+        runningBundleIDs: Set<String>,
+        excluding selfBundleID: String?,
+        displayNameResolver: (String) -> String = { displayName(for: $0) }
+    ) -> [TrackedAppSummary] {
         var summaries: [TrackedAppSummary] = []
 
         for (bundleID, allowed) in states {
             if bundleID == selfBundleID { continue }
             if Self.systemIgnoredBundles.contains(bundleID) { continue }
             if bundleID.hasPrefix("com.apple.") { continue }
-            let name = Self.displayName(for: bundleID)
+            if !runningBundleIDs.contains(bundleID) { continue }
+            let name = displayNameResolver(bundleID)
             summaries.append(TrackedAppSummary(bundleID: bundleID, displayName: name, isAllowed: allowed))
         }
 
@@ -508,7 +526,7 @@ public final class MenuBarVisibilityBridge {
 
     public static func matchingPIDs(for bundleID: String) -> [pid_t] {
         var pids: [pid_t] = []
-        for app in NSWorkspace.shared.runningApplications {
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             guard let appBundleID = app.bundleIdentifier else { continue }
             if appBundleID == bundleID {
                 pids.insert(app.processIdentifier, at: 0)
@@ -517,6 +535,22 @@ public final class MenuBarVisibilityBridge {
             }
         }
         return pids
+    }
+
+    public static func runningBundleIDs(excludingPID: pid_t? = nil) -> Set<String> {
+        var ids = Set<String>()
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            if let excludingPID, app.processIdentifier == excludingPID {
+                continue
+            }
+            if let appBundleID = app.bundleIdentifier {
+                ids.insert(appBundleID)
+            }
+            for parent in enclosingBundleIDs(for: app.bundleURL) {
+                ids.insert(parent)
+            }
+        }
+        return ids
     }
 
     // MARK: - On-Demand Accessibility Scan (Left of TuckBar)

@@ -404,4 +404,67 @@ final class TuckBarCoreTests: XCTestCase {
             "com.hnc.Discord": "•"
         ])
     }
+
+    @MainActor
+    func testFilterTrackedThirdPartyAppsExcludesNonRunningAndSystemApps() {
+        let states: [String: Bool] = [
+            "com.example.RunningHidden": false,
+            "com.example.RunningVisible": true,
+            "com.example.NotLaunched": false,
+            "com.example.AlsoStopped": true,
+            "com.infinition.TuckBar": true,
+            "com.apple.controlcenter": true,
+            "com.apple.Safari": true
+        ]
+        let running: Set<String> = [
+            "com.example.RunningHidden",
+            "com.example.RunningVisible",
+            "com.infinition.TuckBar",
+            "com.apple.Safari"
+        ]
+
+        let filtered = MenuBarVisibilityBridge.filterTrackedThirdPartyApps(
+            states: states,
+            runningBundleIDs: running,
+            excluding: "com.infinition.TuckBar",
+            displayNameResolver: { $0.split(separator: ".").last.map(String.init) ?? $0 }
+        )
+
+        XCTAssertEqual(
+            filtered.map(\.bundleID),
+            ["com.example.RunningHidden", "com.example.RunningVisible"]
+        )
+    }
+
+    @MainActor
+    func testHiddenAppItemsOnlyReturnsRunningApps() {
+        let suiteName = "com.infinition.TuckBar.runningFilterTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var currentlyRunning: Set<String> = ["com.example.Alpha", "com.example.Beta"]
+        let coord = TuckCoordinator(
+            settingsStore: SettingsStore(defaults: defaults, storageKey: "settings"),
+            bridge: MenuBarVisibilityBridge(journal: HiddenAppsJournal(defaults: defaults, storageKey: "journal")),
+            usesNativeHidingEngine: true,
+            isDemoMode: true,
+            runningBundleIDsProvider: { _ in currentlyRunning }
+        )
+        coord.activeHiddenBundleIDs = ["com.example.Alpha", "com.example.Beta", "com.example.Closed"]
+
+        XCTAssertEqual(
+            Set(coord.hiddenAppItems(for: .popupBar).map(\.bundleID)),
+            ["com.example.Alpha", "com.example.Beta"]
+        )
+        XCTAssertEqual(
+            Set(coord.hiddenAppItems(for: .popupList).map(\.bundleID)),
+            ["com.example.Alpha", "com.example.Beta"]
+        )
+
+        // Simulate quitting Beta: it must disappear immediately from both bar and list
+        currentlyRunning.remove("com.example.Beta")
+        XCTAssertEqual(coord.runningHiddenBundleIDs, ["com.example.Alpha"])
+        XCTAssertEqual(coord.hiddenAppItems(for: .popupBar).map(\.bundleID), ["com.example.Alpha"])
+        XCTAssertEqual(coord.hiddenAppItems(for: .popupList).map(\.bundleID), ["com.example.Alpha"])
+    }
 }

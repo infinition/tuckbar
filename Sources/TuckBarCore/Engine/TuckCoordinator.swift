@@ -15,7 +15,7 @@ public final class TuckCoordinator: ObservableObject {
     @Published public private(set) var isCollapsed: Bool = false
     @Published public private(set) var hasFullDiskAccess: Bool = false
     @Published public private(set) var hasAccessibilityAccess: Bool = false
-    @Published public private(set) var activeHiddenBundleIDs: Set<String> = []
+    @Published public internal(set) var activeHiddenBundleIDs: Set<String> = []
     @Published public private(set) var hiddenAppBadges: [String: String] = [:]
     @Published public private(set) var isPopupVisible: Bool = false
 
@@ -23,6 +23,7 @@ public final class TuckCoordinator: ObservableObject {
 
     private let settingsStore: SettingsStore
     private let bridge: MenuBarVisibilityBridge
+    private let runningBundleIDsProvider: (pid_t?) -> Set<String>
     private let isDemoMode: Bool
     private let activityMonitor = MenuBarActivityMonitor()
     private let tempRevealMonitor = MenuBarActivityMonitor()
@@ -33,6 +34,7 @@ public final class TuckCoordinator: ObservableObject {
     private var badgeScanTask: Task<Void, Never>?
     private var badgeTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var lastKnownAppOrder: [String] = []
     private var temporarilyRevealedBundleID: String?
     private var isStarted = false
@@ -43,12 +45,14 @@ public final class TuckCoordinator: ObservableObject {
         settingsStore: SettingsStore = SettingsStore(),
         bridge: MenuBarVisibilityBridge = MenuBarVisibilityBridge(),
         usesNativeHidingEngine: Bool = MenuBarVisibilityBridge.isNativeHidingPlatform,
-        isDemoMode: Bool = false
+        isDemoMode: Bool = false,
+        runningBundleIDsProvider: @escaping (pid_t?) -> Set<String> = { MenuBarVisibilityBridge.runningBundleIDs(excludingPID: $0) }
     ) {
         self.settingsStore = settingsStore
         self.bridge = bridge
         self.usesNativeHidingEngine = usesNativeHidingEngine
         self.isDemoMode = isDemoMode
+        self.runningBundleIDsProvider = runningBundleIDsProvider
 
         let loaded = settingsStore.load()
         self.settings = loaded
@@ -64,6 +68,7 @@ public final class TuckCoordinator: ObservableObject {
         syncLaunchAtLoginStateFromSystem()
         refreshPermissions()
         installTerminationSignals()
+        installWorkspaceObservers()
 
         let controller = StatusBarController(coordinator: self)
         controller.install()
@@ -117,6 +122,7 @@ public final class TuckCoordinator: ObservableObject {
             source.cancel()
         }
         signalSources.removeAll()
+        removeWorkspaceObservers()
         statusBarController?.uninstall()
         statusBarController = nil
         isStarted = false
@@ -167,13 +173,26 @@ public final class TuckCoordinator: ObservableObject {
         }
     }
 
+    public var runningHiddenBundleIDs: Set<String> {
+        runningHiddenBundleIDs(excludingPID: nil)
+    }
+
+    private func runningHiddenBundleIDs(excludingPID: pid_t?) -> Set<String> {
+        guard !activeHiddenBundleIDs.isEmpty else { return [] }
+        let running = runningBundleIDsProvider(excludingPID)
+        return activeHiddenBundleIDs.filter { running.contains($0) }
+    }
+
     public func trackedThirdPartyApps() -> [TrackedAppSummary] {
         guard usesNativeHidingEngine, !isDemoMode else { return [] }
-        return bridge.listTrackedThirdPartyApps(excluding: Bundle.main.bundleIdentifier)
+        return bridge.listTrackedThirdPartyApps(
+            excluding: Bundle.main.bundleIdentifier,
+            runningBundleIDs: runningBundleIDsProvider(nil)
+        )
     }
 
     public func hiddenAppItems(for style: RevealStyle) -> [HiddenAppItem] {
-        let ids = activeHiddenBundleIDs
+        let ids = runningHiddenBundleIDs
         guard !ids.isEmpty else { return [] }
 
         let orderedIDs: [String]
@@ -298,6 +317,8 @@ public final class TuckCoordinator: ObservableObject {
 
         if activeHiddenBundleIDs.isEmpty {
             isCollapsed = false
+            dismissHiddenAppsPopup()
+        } else if runningHiddenBundleIDs.isEmpty {
             dismissHiddenAppsPopup()
         } else if isPopupVisible && settings.revealStyle != .inline {
             statusBarController?.showHiddenAppsPopup(style: settings.revealStyle)
@@ -676,7 +697,7 @@ public final class TuckCoordinator: ObservableObject {
         guard !isDemoMode,
               settings.showNotificationBadge,
               isCollapsed,
-              !activeHiddenBundleIDs.isEmpty else {
+              !runningHiddenBundleIDs.isEmpty else {
             if !hiddenAppBadges.isEmpty {
                 hiddenAppBadges = [:]
                 statusBarController?.applyState()
@@ -704,8 +725,14 @@ public final class TuckCoordinator: ObservableObject {
     }
 
     private func triggerImmediateBadgeScan(refreshPopupIfOpen: Bool) {
-        guard !isDemoMode, settings.showNotificationBadge, !activeHiddenBundleIDs.isEmpty else { return }
-        let targets = activeHiddenBundleIDs
+        let targets = runningHiddenBundleIDs
+        guard !isDemoMode, settings.showNotificationBadge, !targets.isEmpty else {
+            if !hiddenAppBadges.isEmpty {
+                hiddenAppBadges = [:]
+                statusBarController?.applyState()
+            }
+            return
+        }
         badgeScanTask?.cancel()
         badgeScanTask = Task { @MainActor [weak self] in
             let badges = await NotificationBadgeDetector.scanBadges(for: targets)
@@ -717,6 +744,71 @@ public final class TuckCoordinator: ObservableObject {
                     self.statusBarController?.showHiddenAppsPopup(style: self.settings.revealStyle)
                 }
             }
+        }
+    }
+
+    // MARK: - Running App Lifecycle Observers (Zero Polling)
+
+    private func installWorkspaceObservers() {
+        removeWorkspaceObservers()
+        let center = NSWorkspace.shared.notificationCenter
+
+        let terminateObs = center.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let pid = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            Task { @MainActor [weak self] in
+                self?.handleWorkspaceAppTerminated(pid: pid)
+            }
+        }
+
+        let launchObs = center.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleWorkspaceAppLaunched()
+            }
+        }
+
+        workspaceObservers = [terminateObs, launchObs]
+    }
+
+    private func removeWorkspaceObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            center.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
+    }
+
+    private func handleWorkspaceAppTerminated(pid: pid_t?) {
+        guard isCollapsed else { return }
+        let running = runningHiddenBundleIDs(excludingPID: pid)
+        let filteredBadges = hiddenAppBadges.filter { running.contains($0.key) }
+        if filteredBadges != hiddenAppBadges {
+            hiddenAppBadges = filteredBadges
+        }
+        statusBarController?.applyState()
+        if isPopupVisible && settings.revealStyle != .inline {
+            statusBarController?.showHiddenAppsPopup(style: settings.revealStyle)
+        }
+        if settings.showNotificationBadge {
+            updateBadgeMonitoring()
+        }
+    }
+
+    private func handleWorkspaceAppLaunched() {
+        guard isCollapsed else { return }
+        statusBarController?.applyState()
+        if isPopupVisible && settings.revealStyle != .inline {
+            statusBarController?.showHiddenAppsPopup(style: settings.revealStyle)
+        }
+        if settings.showNotificationBadge {
+            updateBadgeMonitoring()
         }
     }
 
