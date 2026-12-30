@@ -35,7 +35,7 @@ public final class TuckCoordinator: ObservableObject {
     private var badgeTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     private var workspaceObservers: [NSObjectProtocol] = []
-    private var lastKnownAppOrder: [String] = []
+    internal var lastKnownAppOrder: [String] = []
     private var temporarilyRevealedBundleID: String?
     private var isStarted = false
     private var isMenuOrPopoverActive = false
@@ -75,7 +75,7 @@ public final class TuckCoordinator: ObservableObject {
         self.statusBarController = controller
 
         if usesNativeHidingEngine {
-            let orphaned = bridge.journal.load()
+            let orphaned = bridge.currentlyHiddenManaged() ?? bridge.journal.load()
             if !orphaned.isEmpty {
                 if settings.collapseAtLaunch && hasFullDiskAccess {
                     activeHiddenBundleIDs = orphaned
@@ -191,13 +191,34 @@ public final class TuckCoordinator: ObservableObject {
         )
     }
 
+    /// Deduplicates scanned app order while optionally preserving previously known positions.
+    public static func mergedAppOrder(
+        existing: [String],
+        scanned: [String],
+        preserveExisting: Bool
+    ) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+
+        let sources: [[String]] = preserveExisting ? [existing, scanned] : [scanned]
+        for list in sources {
+            for id in list where !id.isEmpty && seen.insert(id).inserted {
+                result.append(id)
+            }
+        }
+        return result
+    }
+
     public func hiddenAppItems(for style: RevealStyle) -> [HiddenAppItem] {
         let ids = runningHiddenBundleIDs
         guard !ids.isEmpty else { return [] }
 
         let orderedIDs: [String]
         if style == .popupBar {
-            let orderIndex = Dictionary(uniqueKeysWithValues: lastKnownAppOrder.enumerated().map { ($1, $0) })
+            let orderIndex = Dictionary(
+                lastKnownAppOrder.enumerated().map { ($1, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             orderedIDs = ids.sorted { lhs, rhs in
                 switch (orderIndex[lhs], orderIndex[rhs]) {
                 case let (l?, r?):
@@ -243,12 +264,15 @@ public final class TuckCoordinator: ObservableObject {
             }
         }
         if isCollapsed && usesNativeHidingEngine {
-            collapse()
+            collapse(scanLeftApps: false)
         }
     }
 
     public func isAppMarkedForTuck(_ bundleID: String) -> Bool {
-        activeHiddenBundleIDs.contains(bundleID) || settings.pinnedHiddenBundleIDs.contains(bundleID)
+        if settings.excludedBundleIDs.contains(bundleID) {
+            return false
+        }
+        return activeHiddenBundleIDs.contains(bundleID) || settings.pinnedHiddenBundleIDs.contains(bundleID)
     }
 
     public func toggle() {
@@ -372,9 +396,12 @@ public final class TuckCoordinator: ObservableObject {
                 selfBundleID: selfBundleID
             ), updated != self.activeHiddenBundleIDs {
                 self.activeHiddenBundleIDs = updated
-                for app in newCandidates where !self.lastKnownAppOrder.contains(app.bundleID) {
-                    self.lastKnownAppOrder.append(app.bundleID)
-                }
+                let appended = newCandidates.flatMap { [$0.bundleID] + $0.parentBundleIDs }
+                self.lastKnownAppOrder = Self.mergedAppOrder(
+                    existing: self.lastKnownAppOrder,
+                    scanned: appended,
+                    preserveExisting: true
+                )
                 self.statusBarController?.applyState()
                 if self.isPopupVisible && self.settings.revealStyle != .inline {
                     self.statusBarController?.showHiddenAppsPopup(style: self.settings.revealStyle)
@@ -487,8 +514,8 @@ public final class TuckCoordinator: ObservableObject {
         scheduleAutoCollapseIfNeeded()
     }
 
-    public func collapse() {
-        Self.logger.info("Collapsing menu bar")
+    public func collapse(scanLeftApps: Bool = true) {
+        Self.logger.info("Collapsing menu bar (scanLeftApps=\(scanLeftApps, privacy: .public))")
         dismissHiddenAppsPopup()
         cancelAutoCollapse()
         cancelTemporaryReveal(rehide: false)
@@ -513,33 +540,43 @@ public final class TuckCoordinator: ObservableObject {
             return
         }
 
-        let boundary = statusBarController?.toggleBoundaryMetrics()
+        let wasCollapsed = isCollapsed
+        let boundary = scanLeftApps ? statusBarController?.toggleBoundaryMetrics() : nil
         let pinned = settings.pinnedHiddenBundleIDs
         let excluded = Set(settings.excludedBundleIDs)
-        let previouslyHidden = isCollapsed ? activeHiddenBundleIDs : []
+        let previouslyHidden = wasCollapsed
+            ? activeHiddenBundleIDs.union(bridge.journal.load())
+            : Set<String>()
         let selfBundleID = Bundle.main.bundleIdentifier
 
         collapseTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var desired: [(bundleID: String, parentBundleIDs: [String])] = []
             var scannedOrder: [String] = []
+            var seenScanned = Set<String>()
 
-            if self.hasAccessibilityAccess, let boundary {
+            if scanLeftApps, self.hasAccessibilityAccess, let boundary {
                 let leftApps = await self.bridge.scanAppsLeftOf(
                     boundaryX: boundary.minX,
                     menuBarMaxY: boundary.menuBarMaxY
                 )
                 for app in leftApps where !excluded.contains(app.bundleID) {
                     desired.append((app.bundleID, app.parentBundleIDs))
-                    scannedOrder.append(app.bundleID)
-                    for parent in app.parentBundleIDs where !scannedOrder.contains(parent) {
+                    if seenScanned.insert(app.bundleID).inserted {
+                        scannedOrder.append(app.bundleID)
+                    }
+                    for parent in app.parentBundleIDs where seenScanned.insert(parent).inserted {
                         scannedOrder.append(parent)
                     }
                 }
             }
 
             if !scannedOrder.isEmpty {
-                self.lastKnownAppOrder = scannedOrder
+                self.lastKnownAppOrder = Self.mergedAppOrder(
+                    existing: self.lastKnownAppOrder,
+                    scanned: scannedOrder,
+                    preserveExisting: wasCollapsed
+                )
             }
 
             for bundleID in previouslyHidden where !excluded.contains(bundleID) {
@@ -552,7 +589,7 @@ public final class TuckCoordinator: ObservableObject {
 
             guard !Task.isCancelled else { return }
 
-            if desired.isEmpty && !self.hasAccessibilityAccess {
+            if desired.isEmpty && !wasCollapsed && !self.hasAccessibilityAccess {
                 self.isCollapsed = false
                 self.statusBarController?.applyState()
                 self.statusBarController?.showGuidePopover()

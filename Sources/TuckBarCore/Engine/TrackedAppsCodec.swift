@@ -3,19 +3,36 @@ import Foundation
 /// Pure parser and transformer for macOS 27 Control Center's `trackedApplications` binary plist.
 ///
 /// The preference stores a flat alternating array `[key, value, key, value, ...]`.
-/// Bundle keys have the shape `{"bundle": {"_0": "<bundleID>"}}`, and values are dictionaries
-/// containing `"isAllowed": Bool` alongside system layout metadata.
+/// Keys encode `TrackedApplicationLocation`:
+/// - `{"bundle": {"_0": "<bundleID>"}}`
+/// - `{"adhocBinary": {"_0": {"relative": "file:///..."}}}` (or direct URL/path string)
+/// Values are dictionaries containing `"isAllowed": Bool`, `"location"`, and `"menuItemLocations"`.
 /// Only `"isAllowed"` is modified; every other key and value is preserved untouched.
 public enum TrackedAppsCodec {
+    public static let adhocPrefix = "adhoc:"
+
     public struct Entry: Equatable, Sendable {
         public let bundleID: String
+        public let associatedIdentifiers: [String]
         public let isAllowed: Bool
         public let valueIndex: Int
 
-        public init(bundleID: String, isAllowed: Bool, valueIndex: Int) {
+        public init(
+            bundleID: String,
+            associatedIdentifiers: [String] = [],
+            isAllowed: Bool,
+            valueIndex: Int
+        ) {
             self.bundleID = bundleID
+            self.associatedIdentifiers = associatedIdentifiers
             self.isAllowed = isAllowed
             self.valueIndex = valueIndex
+        }
+
+        public var allIdentifiers: Set<String> {
+            var set = Set(associatedIdentifiers)
+            set.insert(bundleID)
+            return set
         }
     }
 
@@ -39,25 +56,115 @@ public enum TrackedAppsCodec {
         try PropertyListSerialization.data(fromPropertyList: array, format: .binary, options: 0)
     }
 
-    public static func bundleIdentifier(fromKey key: Any) -> String? {
+    public static func adhocBinaryURL(fromKey key: Any) -> URL? {
         guard let dict = key as? [String: Any],
               dict.count == 1,
-              let bundleDict = dict["bundle"] as? [String: Any],
-              let id = bundleDict["_0"] as? String,
-              !id.isEmpty else {
+              let adhocDict = dict["adhocBinary"] as? [String: Any],
+              let payload = adhocDict["_0"] else {
             return nil
         }
-        return id
+        return decodeURL(from: payload)
     }
 
-    public static func entries(in array: [Any]) -> [Entry] {
+    private static func decodeURL(from payload: Any) -> URL? {
+        if let url = payload as? URL {
+            return url
+        }
+        if let str = payload as? String, !str.isEmpty {
+            if let url = URL(string: str), url.scheme != nil {
+                return url
+            }
+            return URL(fileURLWithPath: str)
+        }
+        if let urlDict = payload as? [String: Any],
+           let relative = urlDict["relative"] as? String,
+           !relative.isEmpty {
+            let baseURL: URL?
+            if let basePayload = urlDict["base"] {
+                baseURL = decodeURL(from: basePayload)
+            } else {
+                baseURL = nil
+            }
+            if let baseURL, let resolved = URL(string: relative, relativeTo: baseURL)?.absoluteURL {
+                return resolved
+            }
+            if let url = URL(string: relative), url.scheme != nil {
+                return url
+            }
+            return URL(fileURLWithPath: relative)
+        }
+        return nil
+    }
+
+    /// Resolves an ad-hoc binary URL to the enclosing `.app` bundle identifier when possible.
+    public static func enclosingAppBundleIdentifier(for binaryURL: URL) -> String? {
+        var current = binaryURL.standardizedFileURL
+        while current.pathComponents.count > 1 {
+            if current.pathExtension == "app",
+               let bundleID = Bundle(url: current)?.bundleIdentifier,
+               !bundleID.isEmpty {
+                return bundleID
+            }
+            current.deleteLastPathComponent()
+        }
+        return nil
+    }
+
+    public static func bundleIdentifier(
+        fromKey key: Any,
+        adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
+    ) -> String? {
+        guard let dict = key as? [String: Any], dict.count == 1 else {
+            return nil
+        }
+        if let bundleDict = dict["bundle"] as? [String: Any],
+           let id = bundleDict["_0"] as? String,
+           !id.isEmpty {
+            return id
+        }
+        if let binaryURL = adhocBinaryURL(fromKey: key) {
+            if let resolved = adhocResolver(binaryURL), !resolved.isEmpty {
+                return resolved
+            }
+            let path = binaryURL.standardizedFileURL.path
+            return path.isEmpty ? nil : "\(adhocPrefix)\(path)"
+        }
+        return nil
+    }
+
+    public static func entries(
+        in array: [Any],
+        adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
+    ) -> [Entry] {
         var result: [Entry] = []
         var idx = 0
         while idx + 1 < array.count {
-            if let bundleID = bundleIdentifier(fromKey: array[idx]),
+            if let bundleID = bundleIdentifier(fromKey: array[idx], adhocResolver: adhocResolver),
                let valueDict = array[idx + 1] as? [String: Any],
                let allowed = valueDict["isAllowed"] as? Bool {
-                result.append(Entry(bundleID: bundleID, isAllowed: allowed, valueIndex: idx + 1))
+                var associated: [String] = []
+                if let loc = valueDict["location"],
+                   let locID = bundleIdentifier(fromKey: loc, adhocResolver: adhocResolver),
+                   locID != bundleID {
+                    associated.append(locID)
+                }
+                if let menuLocs = valueDict["menuItemLocations"] as? [Any] {
+                    for loc in menuLocs {
+                        if let locID = bundleIdentifier(fromKey: loc, adhocResolver: adhocResolver),
+                           locID != bundleID,
+                           !associated.contains(locID) {
+                            associated.append(locID)
+                        }
+                    }
+                }
+                result.append(
+                    Entry(
+                        bundleID: bundleID,
+                        associatedIdentifiers: associated,
+                        isAllowed: allowed,
+                        valueIndex: idx + 1
+                    )
+                )
             }
             idx += 2
         }
@@ -65,13 +172,55 @@ public enum TrackedAppsCodec {
     }
 
     /// Maps each tracked bundle identifier to its current allowed state.
-    /// If duplicate keys exist, the bundle is considered allowed if any entry is allowed.
-    public static func allowedStates(in array: [Any]) -> [String: Bool] {
+    /// If duplicate keys exist (e.g. both `bundle` and `adhocBinary` entries for the same app),
+    /// the bundle is considered allowed if any entry is allowed.
+    public static func allowedStates(
+        in array: [Any],
+        adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
+    ) -> [String: Bool] {
         var states: [String: Bool] = [:]
-        for entry in entries(in: array) {
+        for entry in entries(in: array, adhocResolver: adhocResolver) {
             states[entry.bundleID] = (states[entry.bundleID] ?? false) || entry.isAllowed
         }
         return states
+    }
+
+    /// Builds a human-readable diagnostic list of every entry in `trackedApplications`.
+    public static func debugSummary(
+        in array: [Any],
+        adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
+    ) -> [String] {
+        var lines: [String] = []
+        var idx = 0
+        while idx + 1 < array.count {
+            let rawKey = array[idx]
+            let rawVal = array[idx + 1]
+            let resolved = bundleIdentifier(fromKey: rawKey, adhocResolver: adhocResolver) ?? "<unparsed>"
+            let keyKind: String
+            if let d = rawKey as? [String: Any], let first = d.keys.first {
+                keyKind = first
+            } else {
+                keyKind = String(describing: type(of: rawKey))
+            }
+            let allowedStr: String
+            var menuLocsSummary = ""
+            if let v = rawVal as? [String: Any] {
+                if let a = v["isAllowed"] as? Bool {
+                    allowedStr = a ? "true" : "false"
+                } else {
+                    allowedStr = "nil"
+                }
+                if let locs = v["menuItemLocations"] as? [Any], !locs.isEmpty {
+                    let locIDs = locs.compactMap { bundleIdentifier(fromKey: $0, adhocResolver: adhocResolver) }
+                    menuLocsSummary = " menuItemLocations=[\(locIDs.joined(separator: ", "))]"
+                }
+            } else {
+                allowedStr = "non-dict"
+            }
+            lines.append("[\(idx)] kind=\(keyKind) id=\(resolved) isAllowed=\(allowedStr)\(menuLocsSummary) rawKey=\(rawKey)")
+            idx += 2
+        }
+        return lines
     }
 
     /// Resolves which tracked key controls a running status item process.
@@ -87,6 +236,28 @@ public enum TrackedAppsCodec {
         }
         for parent in parentBundleIDs where trackedKeys.contains(parent) {
             return parent
+        }
+        return nil
+    }
+
+    /// Resolves the tracked key matching a running process, including entries whose
+    /// `menuItemLocations` reference the process's bundle ID.
+    public static func resolveTrackedKey(
+        bundleID: String,
+        parentBundleIDs: [String],
+        entries: [Entry]
+    ) -> String? {
+        let trackedKeys = Set(entries.map(\.bundleID))
+        if let direct = resolveTrackedKey(bundleID: bundleID, parentBundleIDs: parentBundleIDs, trackedKeys: trackedKeys) {
+            return direct
+        }
+        if let byMenuLoc = entries.first(where: { $0.associatedIdentifiers.contains(bundleID) }) {
+            return byMenuLoc.bundleID
+        }
+        for parent in parentBundleIDs {
+            if let byMenuLoc = entries.first(where: { $0.associatedIdentifiers.contains(parent) }) {
+                return byMenuLoc.bundleID
+            }
         }
         return nil
     }
@@ -107,7 +278,8 @@ public enum TrackedAppsCodec {
     public static func apply(
         hide: Set<String>,
         restore: Set<String>,
-        to array: [Any]
+        to array: [Any],
+        adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
     ) -> (updated: [Any], hiddenNow: Set<String>, restoredNow: Set<String>) {
         guard !hide.isEmpty || !restore.isEmpty else {
             return (array, [], [])
@@ -116,11 +288,16 @@ public enum TrackedAppsCodec {
         var hiddenNow = Set<String>()
         var restoredNow = Set<String>()
 
-        for entry in entries(in: array) {
+        for entry in entries(in: array, adhocResolver: adhocResolver) {
+            let matchesHide = hide.contains(entry.bundleID)
+                || entry.associatedIdentifiers.contains(where: { hide.contains($0) })
+            let matchesRestore = restore.contains(entry.bundleID)
+                || entry.associatedIdentifiers.contains(where: { restore.contains($0) })
+
             let targetAllowed: Bool?
-            if hide.contains(entry.bundleID) && entry.isAllowed {
+            if matchesHide && !matchesRestore && entry.isAllowed {
                 targetAllowed = false
-            } else if restore.contains(entry.bundleID) && !entry.isAllowed {
+            } else if matchesRestore && !entry.isAllowed {
                 targetAllowed = true
             } else {
                 targetAllowed = nil

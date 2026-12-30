@@ -467,4 +467,146 @@ final class TuckBarCoreTests: XCTestCase {
         XCTAssertEqual(coord.hiddenAppItems(for: .popupBar).map(\.bundleID), ["com.example.Alpha"])
         XCTAssertEqual(coord.hiddenAppItems(for: .popupList).map(\.bundleID), ["com.example.Alpha"])
     }
+
+    @MainActor
+    func testHiddenAppItemsDoesNotCrashOnDuplicateOrderKeys() {
+        let suiteName = "com.infinition.TuckBar.dupOrderTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let running: Set<String> = ["com.openai.codex", "com.openai.sky.CUAService", "com.example.Other"]
+        let coord = TuckCoordinator(
+            settingsStore: SettingsStore(defaults: defaults, storageKey: "settings"),
+            bridge: MenuBarVisibilityBridge(journal: HiddenAppsJournal(defaults: defaults, storageKey: "journal")),
+            usesNativeHidingEngine: true,
+            isDemoMode: true,
+            runningBundleIDsProvider: { _ in running }
+        )
+        coord.activeHiddenBundleIDs = running
+        coord.lastKnownAppOrder = [
+            "com.openai.sky.app",
+            "com.openai.codex",
+            "com.openai.codex",
+            "com.openai.sky.CUAService",
+            "com.openai.sky.CUAService"
+        ]
+
+        let items = coord.hiddenAppItems(for: .popupBar)
+        XCTAssertEqual(
+            items.map(\.bundleID),
+            ["com.openai.codex", "com.openai.sky.CUAService", "com.example.Other"]
+        )
+    }
+
+    @MainActor
+    func testMergedAppOrderDeduplicatesAndPreservesOrder() {
+        let fresh = TuckCoordinator.mergedAppOrder(
+            existing: ["com.example.Old"],
+            scanned: ["com.openai.sky.app", "com.openai.codex", "com.openai.codex", "com.example.A"],
+            preserveExisting: false
+        )
+        XCTAssertEqual(fresh, ["com.openai.sky.app", "com.openai.codex", "com.example.A"])
+
+        let preserved = TuckCoordinator.mergedAppOrder(
+            existing: ["com.example.First", "com.example.Second", "com.example.First"],
+            scanned: ["com.example.Second", "com.example.Third", "com.example.Third"],
+            preserveExisting: true
+        )
+        XCTAssertEqual(preserved, ["com.example.First", "com.example.Second", "com.example.Third"])
+    }
+
+    func testTrackedAppsCodecSupportsAdhocBinaryAndMenuItemLocations() throws {
+        let cuaURL = "file:///Users/test/.codex/computer-use/Codex%20Computer%20Use.app/Contents/MacOS/SkyComputerUseService"
+        let rawToolURL = "file:///usr/local/bin/my-agent"
+
+        let resolver: (URL) -> String? = { url in
+            if url.path.contains("Codex Computer Use.app") {
+                return "com.openai.sky.CUAService"
+            }
+            return nil
+        }
+
+        let raw: [Any] = [
+            ["bundle": ["_0": "com.openai.sky.CUAService"]],
+            ["isAllowed": true],
+            ["adhocBinary": ["_0": ["relative": cuaURL]]],
+            ["isAllowed": true],
+            ["adhocBinary": ["_0": ["relative": rawToolURL]]],
+            ["isAllowed": true],
+            ["bundle": ["_0": "com.openai.codex"]],
+            [
+                "isAllowed": true,
+                "menuItemLocations": [
+                    ["bundle": ["_0": "com.openai.sky.app"]]
+                ]
+            ]
+        ]
+
+        let entries = TrackedAppsCodec.entries(in: raw, adhocResolver: resolver)
+        XCTAssertEqual(entries.count, 4)
+
+        let states = TrackedAppsCodec.allowedStates(in: raw, adhocResolver: resolver)
+        XCTAssertEqual(states["com.openai.sky.CUAService"], true)
+        XCTAssertEqual(states["adhoc:/usr/local/bin/my-agent"], true)
+        XCTAssertEqual(states["com.openai.codex"], true)
+
+        // Child bundle referenced in menuItemLocations resolves to parent tracked entry
+        XCTAssertEqual(
+            TrackedAppsCodec.resolveTrackedKey(
+                bundleID: "com.openai.sky.app",
+                parentBundleIDs: [],
+                entries: entries
+            ),
+            "com.openai.codex"
+        )
+
+        // Hiding com.openai.sky.CUAService flips BOTH bundle and adhocBinary entries
+        let hidden = TrackedAppsCodec.apply(
+            hide: ["com.openai.sky.CUAService", "adhoc:/usr/local/bin/my-agent"],
+            restore: [],
+            to: raw,
+            adhocResolver: resolver
+        )
+        let afterHide = TrackedAppsCodec.allowedStates(in: hidden.updated, adhocResolver: resolver)
+        XCTAssertEqual(afterHide["com.openai.sky.CUAService"], false)
+        XCTAssertEqual(afterHide["adhoc:/usr/local/bin/my-agent"], false)
+        XCTAssertEqual((hidden.updated[1] as? [String: Any])?["isAllowed"] as? Bool, false)
+        XCTAssertEqual((hidden.updated[3] as? [String: Any])?["isAllowed"] as? Bool, false)
+
+        // Restoring flips both entries back to true
+        let restored = TrackedAppsCodec.apply(
+            hide: [],
+            restore: ["com.openai.sky.CUAService"],
+            to: hidden.updated,
+            adhocResolver: resolver
+        )
+        let afterRestore = TrackedAppsCodec.allowedStates(in: restored.updated, adhocResolver: resolver)
+        XCTAssertEqual(afterRestore["com.openai.sky.CUAService"], true)
+        XCTAssertEqual((restored.updated[1] as? [String: Any])?["isAllowed"] as? Bool, true)
+        XCTAssertEqual((restored.updated[3] as? [String: Any])?["isAllowed"] as? Bool, true)
+    }
+
+    @MainActor
+    func testToggleAppVisibilitySelectionKeepsPinnedAndExcludedDisjoint() {
+        let suiteName = "com.infinition.TuckBar.toggleSelectionTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let coord = TuckCoordinator(
+            settingsStore: SettingsStore(defaults: defaults, storageKey: "settings"),
+            bridge: MenuBarVisibilityBridge(journal: HiddenAppsJournal(defaults: defaults, storageKey: "journal")),
+            usesNativeHidingEngine: true,
+            isDemoMode: true
+        )
+
+        coord.toggleAppVisibilitySelection("com.openai.sky.CUAService")
+        XCTAssertTrue(coord.settings.pinnedHiddenBundleIDs.contains("com.openai.sky.CUAService"))
+        XCTAssertFalse(coord.settings.excludedBundleIDs.contains("com.openai.sky.CUAService"))
+        XCTAssertTrue(coord.isAppMarkedForTuck("com.openai.sky.CUAService"))
+
+        coord.toggleAppVisibilitySelection("com.openai.sky.CUAService")
+        XCTAssertFalse(coord.settings.pinnedHiddenBundleIDs.contains("com.openai.sky.CUAService"))
+        XCTAssertTrue(coord.settings.excludedBundleIDs.contains("com.openai.sky.CUAService"))
+        XCTAssertFalse(coord.isAppMarkedForTuck("com.openai.sky.CUAService"))
+    }
 }

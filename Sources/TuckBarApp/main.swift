@@ -5,7 +5,18 @@ import TuckBarCore
 
 @MainActor
 final class TuckBarAppDelegate: NSObject, NSApplicationDelegate {
+    private var didStartCoordinator = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--dump-tracked") {
+            let bridge = MenuBarVisibilityBridge()
+            for line in bridge.debugDumpTrackedApplications() {
+                print(line)
+            }
+            NSApp.terminate(nil)
+            return
+        }
+
         if let idx = CommandLine.arguments.firstIndex(of: "--render-screenshots"),
            idx + 1 < CommandLine.arguments.count {
             let outDir = URL(fileURLWithPath: CommandLine.arguments[idx + 1], isDirectory: true)
@@ -22,11 +33,14 @@ final class TuckBarAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        didStartCoordinator = true
         TuckCoordinator.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        TuckCoordinator.shared.shutdown()
+        if didStartCoordinator {
+            TuckCoordinator.shared.shutdown()
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

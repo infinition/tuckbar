@@ -98,8 +98,13 @@ public struct TuckBarSettings: Codable, Equatable, Sendable {
         self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
         self.hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
-        self.pinnedHiddenBundleIDs = try c.decodeIfPresent([String].self, forKey: .pinnedHiddenBundleIDs) ?? []
-        self.excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? []
+        let decodedExcluded = Array(Set(try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? [])).sorted()
+        let excludedSet = Set(decodedExcluded)
+        let decodedPinned = Array(Set(try c.decodeIfPresent([String].self, forKey: .pinnedHiddenBundleIDs) ?? []))
+            .filter { !excludedSet.contains($0) }
+            .sorted()
+        self.pinnedHiddenBundleIDs = decodedPinned
+        self.excludedBundleIDs = decodedExcluded
     }
 }
 

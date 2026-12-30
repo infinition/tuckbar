@@ -183,6 +183,27 @@ public final class MenuBarVisibilityBridge {
         return summaries.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
+    public func debugDumpTrackedApplications() -> [String] {
+        guard let array = try? readRawTrackedArray() else {
+            return ["Unable to read trackedApplications (Full Disk Access required)"]
+        }
+        return TrackedAppsCodec.debugSummary(in: array)
+    }
+
+    /// Returns the subset of managed journal bundle IDs that are currently hidden in Control Center.
+    /// Returns `nil` if Control Center preferences could not be read.
+    public func currentlyHiddenManaged() -> Set<String>? {
+        let managed = journal.load()
+        guard !managed.isEmpty else { return [] }
+        guard let rawArray = try? readRawTrackedArray() else { return nil }
+        let states = TrackedAppsCodec.allowedStates(in: rawArray)
+        let active = managed.filter { states[$0] == false }
+        if active != managed {
+            journal.save(active)
+        }
+        return active
+    }
+
     // MARK: - Native Concealment & Restoration
 
     /// Applies the exact set of desired hidden bundle identifiers (raw app or helper IDs).
@@ -194,8 +215,8 @@ public final class MenuBarVisibilityBridge {
         selfBundleID: String?
     ) throws -> Set<String> {
         let rawArray = try readRawTrackedArray()
+        let parsedEntries = TrackedAppsCodec.entries(in: rawArray)
         let states = TrackedAppsCodec.allowedStates(in: rawArray)
-        let trackedKeys = Set(states.keys)
 
         var resolvedDesired = Set<String>()
         for app in desiredApps {
@@ -205,7 +226,7 @@ public final class MenuBarVisibilityBridge {
             if let key = TrackedAppsCodec.resolveTrackedKey(
                 bundleID: app.bundleID,
                 parentBundleIDs: app.parentBundleIDs,
-                trackedKeys: trackedKeys
+                entries: parsedEntries
             ) {
                 if key != selfBundleID && !excludedBundleIDs.contains(key) {
                     resolvedDesired.insert(key)
@@ -430,7 +451,8 @@ public final class MenuBarVisibilityBridge {
 
                     var barRef: CFTypeRef?
                     guard AXUIElementCopyAttributeValue(appElement, "AXExtrasMenuBar" as CFString, &barRef) == .success,
-                          let barRef else {
+                          let barRef,
+                          CFGetTypeID(barRef) == AXUIElementGetTypeID() else {
                         continue
                     }
                     let barElement = barRef as! AXUIElement
@@ -526,7 +548,16 @@ public final class MenuBarVisibilityBridge {
 
     public static func matchingPIDs(for bundleID: String) -> [pid_t] {
         var pids: [pid_t] = []
+        let adhocPath: String? = bundleID.hasPrefix(TrackedAppsCodec.adhocPrefix)
+            ? String(bundleID.dropFirst(TrackedAppsCodec.adhocPrefix.count))
+            : nil
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            if let adhocPath {
+                if app.executableURL?.standardizedFileURL.path == adhocPath {
+                    pids.insert(app.processIdentifier, at: 0)
+                }
+                continue
+            }
             guard let appBundleID = app.bundleIdentifier else { continue }
             if appBundleID == bundleID {
                 pids.insert(app.processIdentifier, at: 0)
@@ -545,6 +576,9 @@ public final class MenuBarVisibilityBridge {
             }
             if let appBundleID = app.bundleIdentifier {
                 ids.insert(appBundleID)
+            }
+            if let execPath = app.executableURL?.standardizedFileURL.path, !execPath.isEmpty {
+                ids.insert("\(TrackedAppsCodec.adhocPrefix)\(execPath)")
             }
             for parent in enclosingBundleIDs(for: app.bundleURL) {
                 ids.insert(parent)
@@ -618,7 +652,8 @@ public final class MenuBarVisibilityBridge {
 
         var barRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, "AXExtrasMenuBar" as CFString, &barRef) == .success,
-              let barRef else {
+              let barRef,
+              CFGetTypeID(barRef) == AXUIElementGetTypeID() else {
             return []
         }
         let barElement = barRef as! AXUIElement
@@ -647,7 +682,9 @@ public final class MenuBarVisibilityBridge {
         var sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
               AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
-              let posRef, let sizeRef else {
+              let posRef, let sizeRef,
+              CFGetTypeID(posRef) == AXValueGetTypeID(),
+              CFGetTypeID(sizeRef) == AXValueGetTypeID() else {
             return nil
         }
         var point = CGPoint.zero
@@ -718,6 +755,11 @@ public final class MenuBarVisibilityBridge {
     }
 
     public static func displayName(for bundleID: String) -> String {
+        if bundleID.hasPrefix(TrackedAppsCodec.adhocPrefix) {
+            let path = String(bundleID.dropFirst(TrackedAppsCodec.adhocPrefix.count))
+            let url = URL(fileURLWithPath: path)
+            return url.lastPathComponent
+        }
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
            let name = running.localizedName, !name.isEmpty {
             return name
@@ -733,6 +775,10 @@ public final class MenuBarVisibilityBridge {
     }
 
     public static func appIcon(for bundleID: String) -> NSImage {
+        if bundleID.hasPrefix(TrackedAppsCodec.adhocPrefix) {
+            let path = String(bundleID.dropFirst(TrackedAppsCodec.adhocPrefix.count))
+            return NSWorkspace.shared.icon(forFile: path)
+        }
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
            let icon = running.icon {
             return icon
