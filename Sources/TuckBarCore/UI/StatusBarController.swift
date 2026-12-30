@@ -459,7 +459,7 @@ public final class StatusBarController: NSObject, NSMenuDelegate, NSPopoverDeleg
 
         menu.addItem(.separator())
 
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.1"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
         let memStr = l10n.formatMB(coordinator.selfPhysicalFootprintBytes())
         let infoItem = NSMenuItem(
             title: l10n.t("app.footprint", ["version": version, "memory": memStr]),
