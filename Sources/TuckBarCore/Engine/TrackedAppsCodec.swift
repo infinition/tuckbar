@@ -16,17 +16,20 @@ public enum TrackedAppsCodec {
         public let associatedIdentifiers: [String]
         public let isAllowed: Bool
         public let valueIndex: Int
+        public let hasSelfInMenuItemLocations: Bool
 
         public init(
             bundleID: String,
             associatedIdentifiers: [String] = [],
             isAllowed: Bool,
-            valueIndex: Int
+            valueIndex: Int,
+            hasSelfInMenuItemLocations: Bool = true
         ) {
             self.bundleID = bundleID
             self.associatedIdentifiers = associatedIdentifiers
             self.isAllowed = isAllowed
             self.valueIndex = valueIndex
+            self.hasSelfInMenuItemLocations = hasSelfInMenuItemLocations
         }
 
         public var allIdentifiers: Set<String> {
@@ -143,6 +146,7 @@ public enum TrackedAppsCodec {
                let valueDict = array[idx + 1] as? [String: Any],
                let allowed = valueDict["isAllowed"] as? Bool {
                 var associated: [String] = []
+                var hasSelfInMenuLocs = false
                 if let loc = valueDict["location"],
                    let locID = bundleIdentifier(fromKey: loc, adhocResolver: adhocResolver),
                    locID != bundleID {
@@ -150,10 +154,12 @@ public enum TrackedAppsCodec {
                 }
                 if let menuLocs = valueDict["menuItemLocations"] as? [Any] {
                     for loc in menuLocs {
-                        if let locID = bundleIdentifier(fromKey: loc, adhocResolver: adhocResolver),
-                           locID != bundleID,
-                           !associated.contains(locID) {
-                            associated.append(locID)
+                        if let locID = bundleIdentifier(fromKey: loc, adhocResolver: adhocResolver) {
+                            if locID == bundleID {
+                                hasSelfInMenuLocs = true
+                            } else if !associated.contains(locID) {
+                                associated.append(locID)
+                            }
                         }
                     }
                 }
@@ -162,7 +168,8 @@ public enum TrackedAppsCodec {
                         bundleID: bundleID,
                         associatedIdentifiers: associated,
                         isAllowed: allowed,
-                        valueIndex: idx + 1
+                        valueIndex: idx + 1,
+                        hasSelfInMenuItemLocations: hasSelfInMenuLocs
                     )
                 )
             }
@@ -275,13 +282,17 @@ public enum TrackedAppsCodec {
     }
 
     /// Applies hide/restore mutations to a copy of the plist array, preserving all unrelated keys.
+    /// When hiding (or repairing via `repairMenuItemLocations`), ensures the entry's own key is present
+    /// in `menuItemLocations` so macOS 27's `MenuBarAgent` actually hides the primary app's status item
+    /// even when Control Center only recorded a helper/embedded bundle in `menuItemLocations`.
     public static func apply(
         hide: Set<String>,
         restore: Set<String>,
+        repairMenuItemLocations: Set<String> = [],
         to array: [Any],
         adhocResolver: (URL) -> String? = enclosingAppBundleIdentifier(for:)
     ) -> (updated: [Any], hiddenNow: Set<String>, restoredNow: Set<String>) {
-        guard !hide.isEmpty || !restore.isEmpty else {
+        guard !hide.isEmpty || !restore.isEmpty || !repairMenuItemLocations.isEmpty else {
             return (array, [], [])
         }
         var copy = array
@@ -290,9 +301,10 @@ public enum TrackedAppsCodec {
 
         for entry in entries(in: array, adhocResolver: adhocResolver) {
             let matchesHide = hide.contains(entry.bundleID)
-                || entry.associatedIdentifiers.contains(where: { hide.contains($0) })
             let matchesRestore = restore.contains(entry.bundleID)
-                || entry.associatedIdentifiers.contains(where: { restore.contains($0) })
+            let needsMenuLocationRepair = (matchesHide || repairMenuItemLocations.contains(entry.bundleID))
+                && !matchesRestore
+                && !entry.hasSelfInMenuItemLocations
 
             let targetAllowed: Bool?
             if matchesHide && !matchesRestore && entry.isAllowed {
@@ -303,13 +315,25 @@ public enum TrackedAppsCodec {
                 targetAllowed = nil
             }
 
-            guard let newAllowed = targetAllowed,
+            guard targetAllowed != nil || needsMenuLocationRepair,
+                  entry.valueIndex > 0,
                   var valueDict = copy[entry.valueIndex] as? [String: Any] else {
                 continue
             }
-            valueDict["isAllowed"] = newAllowed
+
+            if let newAllowed = targetAllowed {
+                valueDict["isAllowed"] = newAllowed
+            }
+
+            if needsMenuLocationRepair {
+                let rawKey = array[entry.valueIndex - 1]
+                var menuLocs = valueDict["menuItemLocations"] as? [Any] ?? []
+                menuLocs.append(rawKey)
+                valueDict["menuItemLocations"] = menuLocs
+            }
+
             copy[entry.valueIndex] = valueDict
-            if newAllowed {
+            if targetAllowed == true {
                 restoredNow.insert(entry.bundleID)
             } else {
                 hiddenNow.insert(entry.bundleID)

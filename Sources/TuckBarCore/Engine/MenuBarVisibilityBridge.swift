@@ -204,6 +204,37 @@ public final class MenuBarVisibilityBridge {
         return active
     }
 
+    /// Ensures already-hidden managed apps include their own key in `menuItemLocations`
+    /// so `MenuBarAgent` hides the primary app status item as well as any embedded helper.
+    public func repairHiddenMenuItemLocationsIfNeeded(for bundleIDs: Set<String>) {
+        guard !bundleIDs.isEmpty else { return }
+        do {
+            let rawArray = try readRawTrackedArray()
+            let entries = TrackedAppsCodec.entries(in: rawArray)
+            let toRepair = Set(entries.compactMap { entry -> String? in
+                guard bundleIDs.contains(entry.bundleID),
+                      !entry.isAllowed,
+                      !entry.hasSelfInMenuItemLocations else {
+                    return nil
+                }
+                return entry.bundleID
+            })
+            guard !toRepair.isEmpty else { return }
+            let applied = TrackedAppsCodec.apply(
+                hide: [],
+                restore: [],
+                repairMenuItemLocations: toRepair,
+                to: rawArray
+            )
+            if !applied.hiddenNow.isEmpty {
+                try writeRawTrackedArray(applied.updated)
+                Self.logger.notice("Repaired menuItemLocations for \(applied.hiddenNow.sorted().joined(separator: ", "), privacy: .public)")
+            }
+        } catch {
+            Self.logger.error("Failed to repair menuItemLocations: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     // MARK: - Native Concealment & Restoration
 
     /// Applies the exact set of desired hidden bundle identifiers (raw app or helper IDs).
@@ -240,15 +271,23 @@ public final class MenuBarVisibilityBridge {
             currentStates: states,
             managedHidden: managed
         )
+        let repairTargets = Set(parsedEntries.compactMap { entry -> String? in
+            guard resolvedDesired.contains(entry.bundleID),
+                  !entry.hasSelfInMenuItemLocations else {
+                return nil
+            }
+            return entry.bundleID
+        })
 
         // Persist intended hidden apps BEFORE mutating Control Center so a crash never strands icons.
         let nextManaged = managed.union(transition.toHide)
         journal.save(nextManaged)
 
-        if !transition.toHide.isEmpty || !transition.toRestore.isEmpty {
+        if !transition.toHide.isEmpty || !transition.toRestore.isEmpty || !repairTargets.isEmpty {
             let applied = TrackedAppsCodec.apply(
                 hide: transition.toHide,
                 restore: transition.toRestore,
+                repairMenuItemLocations: repairTargets,
                 to: rawArray
             )
             if !applied.hiddenNow.isEmpty || !applied.restoredNow.isEmpty {
@@ -311,7 +350,12 @@ public final class MenuBarVisibilityBridge {
     public func rehideSingleApp(bundleID: String) -> Bool {
         do {
             let rawArray = try readRawTrackedArray()
-            let applied = TrackedAppsCodec.apply(hide: [bundleID], restore: [], to: rawArray)
+            let applied = TrackedAppsCodec.apply(
+                hide: [bundleID],
+                restore: [],
+                repairMenuItemLocations: [bundleID],
+                to: rawArray
+            )
             if !applied.hiddenNow.isEmpty {
                 try writeRawTrackedArray(applied.updated)
                 Self.logger.notice("Re-hid temporarily revealed app: \(bundleID, privacy: .public)")

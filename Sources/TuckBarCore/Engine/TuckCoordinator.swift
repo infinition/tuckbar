@@ -78,6 +78,7 @@ public final class TuckCoordinator: ObservableObject {
             let orphaned = bridge.currentlyHiddenManaged() ?? bridge.journal.load()
             if !orphaned.isEmpty {
                 if settings.collapseAtLaunch && hasFullDiskAccess {
+                    bridge.repairHiddenMenuItemLocationsIfNeeded(for: orphaned)
                     activeHiddenBundleIDs = orphaned
                     isCollapsed = true
                     controller.applyState()

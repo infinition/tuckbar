@@ -609,4 +609,40 @@ final class TuckBarCoreTests: XCTestCase {
         XCTAssertTrue(coord.settings.excludedBundleIDs.contains("com.openai.sky.CUAService"))
         XCTAssertFalse(coord.isAppMarkedForTuck("com.openai.sky.CUAService"))
     }
+
+    func testTrackedAppsCodecRepairsMissingSelfInMenuItemLocations() throws {
+        // Real macOS 27 case: com.openai.codex isAllowed=false, but menuItemLocations only lists com.openai.sky.app
+        let raw: [Any] = [
+            ["bundle": ["_0": "com.openai.codex"]],
+            [
+                "isAllowed": false,
+                "location": ["bundle": ["_0": "com.openai.codex"]],
+                "menuItemLocations": [
+                    ["bundle": ["_0": "com.openai.sky.app"]]
+                ]
+            ]
+        ]
+
+        let beforeEntries = TrackedAppsCodec.entries(in: raw)
+        XCTAssertEqual(beforeEntries.count, 1)
+        XCTAssertFalse(beforeEntries[0].hasSelfInMenuItemLocations)
+
+        let repaired = TrackedAppsCodec.apply(
+            hide: [],
+            restore: [],
+            repairMenuItemLocations: ["com.openai.codex"],
+            to: raw
+        )
+        XCTAssertEqual(repaired.hiddenNow, ["com.openai.codex"])
+
+        let afterEntries = TrackedAppsCodec.entries(in: repaired.updated)
+        XCTAssertEqual(afterEntries.count, 1)
+        XCTAssertTrue(afterEntries[0].hasSelfInMenuItemLocations)
+        XCTAssertEqual(afterEntries[0].associatedIdentifiers, ["com.openai.sky.app"])
+        XCTAssertEqual(afterEntries[0].isAllowed, false)
+
+        let valDict = try XCTUnwrap(repaired.updated[1] as? [String: Any])
+        let menuLocs = try XCTUnwrap(valDict["menuItemLocations"] as? [Any])
+        XCTAssertEqual(menuLocs.count, 2)
+    }
 }
